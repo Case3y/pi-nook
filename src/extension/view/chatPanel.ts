@@ -1,0 +1,276 @@
+import * as vscode from "vscode";
+import type { Logger } from "../logger";
+import { findFileCompletions } from "../pi/fileCompletions";
+import type { Session } from "../pi/session";
+import type { SessionManager } from "../sessions/sessionManager";
+import { openLoginTerminal, openPiTerminal } from "../terminal";
+import { openToolDiff, type DiffContentProvider } from "../ui/diff";
+import type { UiRouter } from "../ui/uiRouter";
+import type { ChatToHostMessage, HostToChatMessage } from "../../shared/protocol";
+import { buildWebviewHtml } from "./webviewHtml";
+
+interface PanelRecord {
+  panel: vscode.WebviewPanel;
+  lastTitle: string;
+  ready: boolean;
+  unregisterPresenter?: () => void;
+}
+
+/** Manages one editor tab (WebviewPanel) per chat session. */
+export class ChatPanelManager implements vscode.Disposable {
+  private readonly panels = new Map<string, PanelRecord>();
+  private readonly changeEmitter = new vscode.EventEmitter<void>();
+  /** Fires when a chat tab is opened or closed (used to persist open sessions). */
+  readonly onDidChange = this.changeEmitter.event;
+
+  constructor(
+    private readonly context: vscode.ExtensionContext,
+    private readonly manager: SessionManager,
+    private readonly logger: Logger,
+    private readonly diffProvider: DiffContentProvider,
+    private readonly uiRouter: UiRouter,
+  ) {}
+
+  open(session: Session, options: { column?: vscode.ViewColumn; preserveFocus?: boolean } = {}): void {
+    const column = options.column ?? vscode.ViewColumn.Active;
+    const preserveFocus = options.preserveFocus ?? false;
+    const existing = this.panels.get(session.key);
+    if (existing) {
+      existing.panel.reveal(column, preserveFocus);
+      return;
+    }
+
+    const summary = session.getSummary();
+    const panel = vscode.window.createWebviewPanel(
+      "piNook.chat",
+      summary.title || "Pi Nook",
+      { viewColumn: column, preserveFocus },
+      {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+        localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, "dist", "webview")],
+      },
+    );
+    panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, "media", "pi.svg");
+    panel.webview.html = buildWebviewHtml(panel.webview, this.context.extensionUri, "chat", "Pi Nook");
+
+    const record: PanelRecord = { panel, lastTitle: summary.title || "Pi Nook", ready: false };
+    this.panels.set(session.key, record);
+    this.changeEmitter.fire();
+
+    const send = (message: HostToChatMessage): void => {
+      if (this.panels.get(session.key) === record) {
+        void panel.webview.postMessage(message);
+      }
+    };
+
+    const unsubscribe = session.subscribe((update) => {
+      const title = session.getSummary().title || "Pi Nook";
+      if (title !== record.lastTitle) {
+        record.lastTitle = title;
+        panel.title = title;
+      }
+      if (update.kind === "state") send({ type: "state", state: update.state });
+      else send({ type: "patch", patch: update.patch });
+    });
+
+    const unsubscribeEditor = session.onEditorText((text) => {
+      send({ type: "editorText", text });
+    });
+
+    const messageSub = panel.webview.onDidReceiveMessage((raw: unknown) => {
+      void this.handleMessage(session, record, raw as ChatToHostMessage, send);
+    });
+
+    panel.onDidDispose(() => {
+      unsubscribe();
+      unsubscribeEditor();
+      messageSub.dispose();
+      record.unregisterPresenter?.();
+      record.unregisterPresenter = undefined;
+      // Dialogs waiting for this webview are answered as cancelled so Pi never hangs.
+      this.uiRouter.cancelDialogsForSession(session.key);
+      if (this.panels.get(session.key) === record) {
+        this.panels.delete(session.key);
+      }
+      this.changeEmitter.fire();
+    });
+  }
+
+  close(sessionKey: string): void {
+    const record = this.panels.get(sessionKey);
+    if (record) {
+      this.panels.delete(sessionKey);
+      record.panel.dispose();
+    }
+  }
+
+  disposeAll(): void {
+    for (const record of [...this.panels.values()]) {
+      record.panel.dispose();
+    }
+    this.panels.clear();
+  }
+
+  /** Session files of currently open chat tabs (for restoring tabs on reload). */
+  getOpenSessionFiles(): string[] {
+    const files: string[] = [];
+    for (const [key] of this.panels) {
+      const session = this.manager.getSession(key);
+      const file = session?.getSessionFile();
+      if (file) files.push(file);
+    }
+    return files;
+  }
+
+  dispose(): void {
+    this.disposeAll();
+    this.changeEmitter.dispose();
+  }
+
+  private async handleMessage(
+    session: Session,
+    record: PanelRecord,
+    message: ChatToHostMessage,
+    send: (message: HostToChatMessage) => void,
+  ): Promise<void> {
+    try {
+      switch (message.type) {
+        case "ready":
+          // The webview just mounted: give it a full snapshot and reset the patch baseline.
+          session.resyncForPanel();
+          send({ type: "state", state: session.getState() });
+          if (!record.ready) {
+            record.ready = true;
+            // Route Pi extension dialogs/notifications into this webview from now on.
+            record.unregisterPresenter = this.uiRouter.registerPresenter(session.key, { post: send });
+          }
+          break;
+        case "dialogResponse":
+          this.uiRouter.handleResponse(session.key, message);
+          break;
+        case "prompt":
+          await session.prompt(message.text, message.images);
+          break;
+        case "abort":
+          await session.abort();
+          break;
+        case "clearQueue": {
+          const texts = await session.clearQueue();
+          if (texts.length > 0) send({ type: "editorText", text: texts.join("\n\n") });
+          break;
+        }
+        case "newSession":
+          await session.newSession();
+          break;
+        case "compact":
+          await session.compact();
+          break;
+        case "setModel":
+          await session.setModel(message.provider, message.id);
+          break;
+        case "setThinkingLevel":
+          await session.setThinkingLevel(message.level);
+          break;
+        case "requestForkOptions": {
+          const messages = await session.getForkMessages();
+          send({ type: "forkOptions", messages });
+          break;
+        }
+        case "fork": {
+          const result = await session.fork(message.entryId);
+          if (result.cancelled) send({ type: "toast", level: "info", message: "Fork was cancelled" });
+          break;
+        }
+        case "clone": {
+          const result = await session.clone();
+          if (result.cancelled) send({ type: "toast", level: "info", message: "Clone was cancelled" });
+          break;
+        }
+        case "rename":
+          await session.rename(message.name);
+          break;
+        case "exportHtml": {
+          const output = await session.exportHtml();
+          const choice = await vscode.window.showInformationMessage(`Session exported to ${output}`, "Open");
+          if (choice === "Open") await vscode.env.openExternal(vscode.Uri.file(output));
+          break;
+        }
+        case "requestTree": {
+          const result = await session.getTree();
+          send({ type: "sessionTree", tree: result.tree, leafId: result.leafId });
+          break;
+        }
+        case "completeFiles": {
+          try {
+            const items = await findFileCompletions(session.cwd, message.query);
+            send({ type: "fileCompletions", requestId: message.requestId, query: message.query, items });
+          } catch (error) {
+            this.logger.error("File completion failed", error);
+            send({ type: "fileCompletions", requestId: message.requestId, query: message.query, items: [] });
+          }
+          break;
+        }
+        case "trustWorkspace":
+          await session.trustWorkspace();
+          break;
+        case "openDiff": {
+          const exec = session.getState().tools[message.toolCallId];
+          if (!exec) {
+            send({ type: "toast", level: "warning", message: "No tool call found for this card." });
+            break;
+          }
+          const snapshot = await session.getFileSnapshot(message.toolCallId);
+          await openToolDiff(this.diffProvider, session.cwd, exec, snapshot);
+          break;
+        }
+        case "login": {
+          let provider = message.provider ?? session.getState().model?.provider;
+          if (!provider) {
+            const providers = [...new Set(session.getState().models.map((model) => model.provider))];
+            if (providers.length === 1) {
+              provider = providers[0];
+            } else if (providers.length > 1) {
+              provider = await vscode.window.showQuickPick(providers, {
+                title: "Pi Nook: Log in to a provider",
+                placeHolder: "Choose the provider to log in to",
+              });
+              if (!provider) break;
+            }
+          }
+          openLoginTerminal(provider);
+          break;
+        }
+        case "showLogs":
+          this.logger.show();
+          break;
+        case "openInTerminal":
+          openPiTerminal(session.cwd);
+          break;
+        case "installPi":
+          await vscode.commands.executeCommand("piNook.installPi");
+          break;
+        case "openLink": {
+          if (/^https?:\/\//i.test(message.url)) {
+            await vscode.env.openExternal(vscode.Uri.parse(message.url));
+          } else {
+            send({ type: "toast", level: "warning", message: `Blocked link: ${message.url}` });
+          }
+          break;
+        }
+        case "retry":
+          await this.manager.restartSession(session.key);
+          break;
+        default:
+          break;
+      }
+    } catch (error) {
+      this.logger.error(`Chat message '${(message as { type?: string }).type}' failed`, error);
+      send({
+        type: "toast",
+        level: "error",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}

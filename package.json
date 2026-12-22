@@ -1,0 +1,175 @@
+{
+  "name": "pi-nook",
+  "displayName": "Pi Nook",
+  "description": "Pi Nook — use Pi (the coding agent) inside VS Code, locally or on remote servers and containers, with a native chat UI.",
+  "version": "0.0.1",
+  "publisher": "pi",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Case3y/pi-nook.git"
+  },
+  "homepage": "https://github.com/Case3y/pi-nook#readme",
+  "bugs": {
+    "url": "https://github.com/Case3y/pi-nook/issues"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "AI",
+    "Chat",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "pi",
+    "ai",
+    "agent",
+    "claude",
+    "codex",
+    "pi-nook",
+    "remote"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onView:piNook.sessionsView",
+    "onCommand:piNook.newSession",
+    "onCommand:piNook.openInTerminal",
+    "onCommand:piNook.installPi",
+    "onCommand:piNook.refreshSessions"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "piNook",
+          "title": "Pi Nook",
+          "icon": "media/pi.svg"
+        }
+      ]
+    },
+    "views": {
+      "piNook": [
+        {
+          "type": "webview",
+          "id": "piNook.sessionsView",
+          "name": "Sessions"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "piNook.newSession",
+        "title": "Pi Nook: New Session",
+        "icon": "$(add)"
+      },
+      {
+        "command": "piNook.openInTerminal",
+        "title": "Pi Nook: Open in Terminal",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "piNook.installPi",
+        "title": "Pi Nook: Install Pi in This Environment"
+      },
+      {
+        "command": "piNook.refreshSessions",
+        "title": "Pi Nook: Refresh",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "piNook.newSession",
+          "when": "view == piNook.sessionsView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "piNook.openInTerminal",
+          "when": "view == piNook.sessionsView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "piNook.refreshSessions",
+          "when": "view == piNook.sessionsView",
+          "group": "navigation@3"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Pi Nook",
+      "properties": {
+        "piNook.piPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `pi` executable (or `cli.js`). Leave empty to auto-detect `pi` from your login shell PATH and common install locations. In Remote-SSH / Dev Containers this path is resolved on the remote machine."
+        },
+        "piNook.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra arguments passed to every `pi --mode rpc` process (e.g. --agent-dir, --model)."
+        },
+        "piNook.env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Extra environment variables for the Pi process (e.g. PI_OFFLINE)."
+        },
+        "piNook.streamingBehavior": {
+          "type": "string",
+          "enum": [
+            "steer",
+            "followUp"
+          ],
+          "enumDescriptions": [
+            "Deliver the message after the current assistant turn and its tool calls, before the next model call.",
+            "Wait until the current run finishes, then deliver the message."
+          ],
+          "default": "steer",
+          "description": "How messages sent while Pi is running are queued."
+        },
+        "piNook.autoApproveProject": {
+          "type": "boolean",
+          "default": false,
+          "description": "Pass --approve to Pi so project-local settings, extensions and skills load without a saved trust decision. Use with care."
+        }
+      }
+    },
+    "keybindings": [
+      {
+        "command": "piNook.newSession",
+        "key": "ctrl+alt+n",
+        "mac": "cmd+alt+n",
+        "when": "activeWebviewPanelId == 'piNook.chat' || activeViewlet == 'workbench.view.extension.piNook'"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "package": "npm run build && npx @vscode/vsce package"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.0"
+  }
+}

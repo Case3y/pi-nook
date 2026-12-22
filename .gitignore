@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.vsix
+.vscode-test/
+*.log
+.pi/
+*.tsbuildinfo
+.DS_Store
+Thumbs.db

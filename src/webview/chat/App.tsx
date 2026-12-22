@@ -1,0 +1,1314 @@
+import * as React from "react";
+import { post } from "../api";
+import { applyStatePatch } from "../../shared/patch";
+import type {
+  ChatToHostMessage,
+  ForkMessageOption,
+  HostToChatMessage,
+  SessionState,
+  SessionTreeRow,
+  UiCommand,
+  UiContentBlock,
+  UiDialogRequest,
+  UiMessage,
+  UiStats,
+  UiToolCallBlock,
+  UiToolExecution,
+} from "../../shared/protocol";
+import { Markdown } from "./Markdown";
+import { ToolCallCard } from "./ToolCallCard";
+import { Chevron } from "./Chevron";
+
+const BUILTIN_COMMANDS: UiCommand[] = [
+  { name: "new", description: "Start a new session", source: "builtin" },
+  { name: "compact", description: "Compact the conversation context", source: "builtin" },
+];
+
+interface Attachment {
+  data: string;
+  mimeType: string;
+}
+
+interface ToastState {
+  level: "info" | "warning" | "error";
+  message: string;
+  id: number;
+}
+
+/* --------------------------------- icons --------------------------------- */
+
+const Icon = ({ path, size = 16 }: { path: string; size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <path d={path} />
+  </svg>
+);
+
+const ICONS = {
+  plus: "M12 5v14M5 12h14",
+  terminal: "M4 17l6-5-6-5M12 19h8",
+  stop: "M7 7h10v10H7z",
+  send: "M12 19V5M6 11l6-6 6 6",
+  close: "M6 6l12 12M18 6L6 18",
+  refresh: "M20 11a8 8 0 10-2.3 5.7M20 5v6h-6",
+  chevron: "M9 6l6 6-6 6",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  chevronUp: "M6 15l6-6 6 6",
+};
+
+/* ------------------------------ thinking block --------------------------- */
+
+function ThinkingBlock({ thinking }: { thinking: string }) {
+  const [open, setOpen] = React.useState(false);
+  if (!thinking.trim()) return null;
+  return (
+    <div className="thinking-block">
+      <button className="thinking-toggle" onClick={() => setOpen(!open)}>
+        <Chevron open={open} size={13} />
+        <span>Thinking</span>
+        <span className="thinking-meta">{thinking.length.toLocaleString()} chars</span>
+      </button>
+      {open ? <div className="thinking-content">{thinking}</div> : null}
+    </div>
+  );
+}
+
+/* ------------------------------ tool block ------------------------------- */
+
+function ToolBlock({ block, tools, streaming }: { block: UiToolCallBlock; tools: Record<string, UiToolExecution>; streaming?: boolean }) {
+  const exec = tools[block.id];
+  return <ToolCallCard block={block} exec={exec} streaming={streaming} />;
+}
+
+/* ------------------------------ message item ----------------------------- */
+
+function MessageItem({ message, tools }: { message: UiMessage; tools: Record<string, UiToolExecution> }) {
+  if (message.role === "compactionSummary" || message.role === "branchSummary") {
+    const label = message.role === "compactionSummary" ? "Context compacted" : "Branch summary";
+    return (
+      <div className="system-card">
+        <div className="system-card-title">{label}</div>
+        <Markdown text={message.summary ?? ""} />
+      </div>
+    );
+  }
+
+  if (message.role === "bashExecution") {
+    return (
+      <div className="system-card">
+        <div className="system-card-title">$ {message.command ?? ""}</div>
+        {message.output ? <pre className="tool-pre">{message.output}</pre> : null}
+      </div>
+    );
+  }
+
+  if (message.role === "user") {
+    return (
+      <div className="msg msg-user">
+        <div className="msg-role">You</div>
+        <div className="msg-user-body">
+          {message.content.map((block, index) => {
+            if (block.type === "text") return <Markdown key={index} text={block.text} />;
+            if (block.type === "image") {
+              return <img key={index} className="msg-image" src={`data:${block.mimeType};base64,${block.data}`} alt="attachment" />;
+            }
+            return null;
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  if (message.role === "toolResult") {
+    // Orphan tool result (its tool call is not in the transcript): show as plain card.
+    const text = message.content
+      .map((block) => (block.type === "text" ? block.text : block.type === "other" ? block.summary : ""))
+      .filter(Boolean)
+      .join("\n");
+    return (
+      <div className={`system-card ${message.isError ? "system-card-error" : ""}`}>
+        <div className="system-card-title">{message.toolName ?? "tool result"}</div>
+        {text ? <pre className="tool-pre">{text}</pre> : null}
+      </div>
+    );
+  }
+
+  const isAssistant = message.role === "assistant";
+  return (
+    <div className={`msg ${isAssistant ? "msg-assistant" : "msg-other"}`}>
+      {!isAssistant ? <div className="msg-role">{message.role}</div> : null}
+      <div className={`msg-body ${message.streaming ? "msg-streaming" : ""}`}>
+        {message.content.map((block, index) => {
+          switch (block.type) {
+            case "text":
+              return block.text ? <Markdown key={index} text={block.text} /> : null;
+            case "thinking":
+              return <ThinkingBlock key={index} thinking={block.thinking} />;
+            case "toolCall":
+              return <ToolBlock key={block.id || index} block={block} tools={tools} streaming={message.streaming} />;
+            case "image":
+              return <img key={index} className="msg-image" src={`data:${block.mimeType};base64,${block.data}`} alt="image" />;
+            case "other":
+              return (
+                <pre key={index} className="tool-pre">
+                  {block.summary}
+                </pre>
+              );
+            default:
+              return null;
+          }
+        })}
+        {message.streaming && message.content.length === 0 ? (
+          <div className="typing-indicator">
+            <span />
+            <span />
+            <span />
+          </div>
+        ) : null}
+        {message.stopReason === "error" ? (
+          <div className="msg-error">{message.errorMessage || "Model error"}</div>
+        ) : message.stopReason === "aborted" ? (
+          <div className="msg-note">Aborted</div>
+        ) : message.stopReason === "length" ? (
+          <div className="msg-note">Stopped at the output token limit</div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------- stats pill ------------------------------ */
+
+/** Same compact token formatting as Pi's terminal footer. */
+function formatTokens(count: number): string {
+  if (count < 1000) return count.toString();
+  if (count < 10000) return `${(count / 1000).toFixed(1)}k`;
+  if (count < 1000000) return `${Math.round(count / 1000)}k`;
+  if (count < 10000000) return `${(count / 1000000).toFixed(1)}M`;
+  return `${Math.round(count / 1000000)}M`;
+}
+
+function StatsPill({ stats, autoCompactionEnabled }: { stats: UiStats; autoCompactionEnabled?: boolean }) {
+  const parts: string[] = [];
+  const { input, output, cacheRead, cacheWrite } = stats.tokens;
+
+  // Mirrors Pi's interactive footer: ↑in ↓out RcacheRead WcacheWrite CHhit% $cost percent%/window (auto)
+  if (input) parts.push(`↑${formatTokens(input)}`);
+  if (output) parts.push(`↓${formatTokens(output)}`);
+  if (cacheRead) parts.push(`R${formatTokens(cacheRead)}`);
+  if (cacheWrite) parts.push(`W${formatTokens(cacheWrite)}`);
+  if ((cacheRead > 0 || cacheWrite > 0) && stats.cacheHitRate !== undefined) {
+    parts.push(`CH${stats.cacheHitRate.toFixed(1)}%`);
+  }
+  if (stats.cost) parts.push(`$${stats.cost.toFixed(3)}`);
+
+  const contextWindow = stats.contextWindow ?? 0;
+  const percent = stats.contextPercent;
+  const autoIndicator = autoCompactionEnabled ? " (auto)" : "";
+  const contextDisplay =
+    percent === null || percent === undefined
+      ? `?/${formatTokens(contextWindow)}${autoIndicator}`
+      : `${percent.toFixed(1)}%/${formatTokens(contextWindow)}${autoIndicator}`;
+  const contextClass =
+    percent != null && percent > 90 ? "stats-context-error" : percent != null && percent > 70 ? "stats-context-warn" : "";
+
+  if (parts.length === 0 && contextWindow === 0) return null;
+
+  const title = [
+    `Tokens: ↑${input.toLocaleString()} ↓${output.toLocaleString()} (cache read ${cacheRead.toLocaleString()}, cache write ${cacheWrite.toLocaleString()})`,
+    stats.cacheHitRate !== undefined ? `Cache hit rate: ${stats.cacheHitRate.toFixed(1)}%` : undefined,
+    stats.cost !== undefined ? `Cost: $${stats.cost.toFixed(3)}` : undefined,
+    stats.contextTokens != null && contextWindow
+      ? `Context: ${stats.contextTokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens`
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return (
+    <span className="stats-line" title={title}>
+      {parts.length > 0 ? <span className="stats-parts">{parts.join(" ")}</span> : null}
+      <span className={`stats-context ${contextClass}`}>{contextDisplay}</span>
+    </span>
+  );
+}
+
+/* ------------------------------ session tree ----------------------------- */
+
+const TREE_KIND_LABELS: Record<SessionTreeRow["kind"], string> = {
+  user: "user",
+  assistant: "assistant",
+  tool: "tool",
+  compaction: "compaction",
+  branchSummary: "branch",
+  label: "label",
+  modelChange: "model",
+  thinkingChange: "thinking",
+  custom: "custom",
+  system: "system",
+  other: "entry",
+};
+
+function SessionTreeModal({ tree, leafId, onClose }: { tree: SessionTreeRow[]; leafId?: string; onClose: () => void }) {
+  return (
+    <ModalShell title="Session tree (read-only)" onClose={onClose}>
+      <div className="modal-hint">
+        Branches recorded in this session. Switching branches is only available in the terminal Pi UI (/tree).
+      </div>
+      <div className="tree-list">
+        {tree.length === 0 ? (
+          <div className="modal-hint">No entries yet.</div>
+        ) : (
+          tree.map((row) => (
+            <div
+              key={row.id}
+              className={`tree-row tree-row-${row.kind} ${row.onActiveBranch ? "tree-row-active" : ""} ${
+                row.isLeaf ? "tree-row-leaf" : ""
+              }`}
+              style={{ paddingLeft: 12 + row.depth * 14 }}
+            >
+              <span className="tree-marker">{row.isLeaf ? "●" : row.onActiveBranch ? "│" : "○"}</span>
+              <span className={`tree-kind tree-kind-${row.kind}`}>{TREE_KIND_LABELS[row.kind] ?? row.kind}</span>
+              {row.label ? <span className="tree-label">{row.label}</span> : null}
+              <span className="tree-text">{row.text}</span>
+            </div>
+          ))
+        )}
+      </div>
+      {leafId ? <div className="dialog-hint tree-leaf-note">Current leaf: {leafId}</div> : null}
+    </ModalShell>
+  );
+}
+
+/* --------------------------------- modals -------------------------------- */
+
+type ModalState =
+  | { kind: "fork"; messages: ForkMessageOption[] }
+  | { kind: "rename"; initial: string }
+  | undefined;
+
+function ModalShell({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" onClick={(event) => event.stopPropagation()}>
+        <div className="modal-header">
+          <div className="modal-title">{title}</div>
+          <button className="icon-button" title="Close" onClick={onClose}>
+            <Icon path={ICONS.close} size={14} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function ForkModal({ messages, onClose }: { messages: ForkMessageOption[]; onClose: () => void }) {
+  return (
+    <ModalShell title="Fork from a message" onClose={onClose}>
+      <div className="modal-hint">Pick the user message to branch from. Pi creates a new session starting at that point.</div>
+      <div className="fork-list">
+        {messages.length === 0 ? (
+          <div className="modal-hint">No user messages available to fork from.</div>
+        ) : (
+          messages.map((item, index) => (
+            <button
+              key={item.entryId}
+              className="fork-item"
+              onClick={() => {
+                post({ type: "fork", entryId: item.entryId } satisfies ChatToHostMessage);
+                onClose();
+              }}
+            >
+              <span className="fork-index">{index + 1}</span>
+              <span className="fork-text">{item.text || "(empty message)"}</span>
+            </button>
+          ))
+        )}
+      </div>
+    </ModalShell>
+  );
+}
+
+function RenameModal({ initial, onClose }: { initial: string; onClose: () => void }) {
+  const [value, setValue] = React.useState(initial);
+  const submit = () => {
+    post({ type: "rename", name: value } satisfies ChatToHostMessage);
+    onClose();
+  };
+  return (
+    <ModalShell title="Rename session" onClose={onClose}>
+      <div className="modal-body">
+        <input
+          className="modal-input"
+          autoFocus
+          value={value}
+          placeholder="Session name (leave empty to clear)"
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              submit();
+            } else if (event.key === "Escape") {
+              onClose();
+            }
+          }}
+        />
+        <div className="modal-actions">
+          <button className="button button-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="button" onClick={submit}>
+            Save
+          </button>
+        </div>
+      </div>
+    </ModalShell>
+  );
+}
+
+/* --------------------------- extension UI dialog -------------------------- */
+
+function ExtensionDialog({
+  request,
+  onRespond,
+}: {
+  request: UiDialogRequest;
+  onRespond: (payload: { value?: string; confirmed?: boolean; cancelled?: boolean }) => void;
+}) {
+  const [value, setValue] = React.useState(request.kind === "editor" ? request.prefill ?? "" : "");
+
+  if (request.kind === "select") {
+    return (
+      <ModalShell title={request.title} onClose={() => onRespond({ cancelled: true })}>
+        <div className="dialog-options">
+          {request.options.length === 0 ? <div className="modal-hint">No options</div> : null}
+          {request.options.map((option, index) => (
+            <button key={`${option}-${index}`} className="dialog-option" onClick={() => onRespond({ value: option })}>
+              {option}
+            </button>
+          ))}
+        </div>
+        <div className="modal-actions dialog-actions">
+          <button className="button button-secondary" onClick={() => onRespond({ cancelled: true })}>
+            Cancel
+          </button>
+        </div>
+      </ModalShell>
+    );
+  }
+
+  if (request.kind === "confirm") {
+    return (
+      <ModalShell title={request.title} onClose={() => onRespond({ cancelled: true })}>
+        {request.message ? <div className="dialog-message">{request.message}</div> : null}
+        <div className="modal-actions dialog-actions">
+          <button className="button button-secondary" onClick={() => onRespond({ confirmed: false })}>
+            No
+          </button>
+          <button className="button" autoFocus onClick={() => onRespond({ confirmed: true })}>
+            Yes
+          </button>
+        </div>
+      </ModalShell>
+    );
+  }
+
+  if (request.kind === "input") {
+    return (
+      <ModalShell title={request.title} onClose={() => onRespond({ cancelled: true })}>
+        <div className="modal-body">
+          <input
+            className="modal-input"
+            autoFocus
+            value={value}
+            placeholder={request.placeholder}
+            onChange={(event) => setValue(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                onRespond({ value });
+              }
+            }}
+          />
+          <div className="modal-actions">
+            <button className="button button-secondary" onClick={() => onRespond({ cancelled: true })}>
+              Cancel
+            </button>
+            <button className="button" onClick={() => onRespond({ value })}>
+              OK
+            </button>
+          </div>
+        </div>
+      </ModalShell>
+    );
+  }
+
+  // editor (multi-line)
+  return (
+    <ModalShell title={request.title} onClose={() => onRespond({ cancelled: true })}>
+      <div className="modal-body">
+        <textarea
+          className="modal-input dialog-textarea"
+          autoFocus
+          rows={12}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+              event.preventDefault();
+              onRespond({ value });
+            }
+          }}
+        />
+        <div className="dialog-hint">Ctrl/Cmd+Enter to submit, Esc to cancel</div>
+        <div className="modal-actions">
+          <button className="button button-secondary" onClick={() => onRespond({ cancelled: true })}>
+            Cancel
+          </button>
+          <button className="button" onClick={() => onRespond({ value })}>
+            Submit
+          </button>
+        </div>
+      </div>
+    </ModalShell>
+  );
+}
+
+/* -------------------------------- dropdown ------------------------------- */
+
+interface DropdownOption {
+  key: string;
+  label: string;
+  hint?: string;
+  active?: boolean;
+}
+
+function Dropdown({
+  buttonLabel,
+  buttonTitle,
+  options,
+  onSelect,
+  disabled,
+}: {
+  buttonLabel: React.ReactNode;
+  buttonTitle?: string;
+  options: DropdownOption[];
+  onSelect: (key: string) => void;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open]);
+
+  return (
+    <div className="dropdown">
+      <button
+        type="button"
+        className="dropdown-button"
+        title={buttonTitle}
+        disabled={disabled}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {buttonLabel}
+        <span className={`dropdown-chevron ${open ? "dropdown-chevron-open" : ""}`}>
+          <Icon path={ICONS.chevronUp} size={12} />
+        </span>
+      </button>
+      {open ? (
+        <>
+          <div className="dropdown-backdrop" onClick={() => setOpen(false)} />
+          <div className="dropdown-menu" role="listbox">
+            {options.length === 0 ? (
+              <div className="dropdown-empty">No options</div>
+            ) : (
+              options.map((option) => (
+                <button
+                  type="button"
+                  key={option.key}
+                  role="option"
+                  aria-selected={Boolean(option.active)}
+                  className={`dropdown-item ${option.active ? "dropdown-item-active" : ""}`}
+                  onClick={() => {
+                    setOpen(false);
+                    onSelect(option.key);
+                  }}
+                >
+                  <span className="dropdown-item-main">
+                    <span className="dropdown-item-label">{option.label}</span>
+                    {option.hint ? <span className="dropdown-item-hint">{option.hint}</span> : null}
+                  </span>
+                  {option.active ? <span className="dropdown-item-check">✓</span> : null}
+                </button>
+              ))
+            )}
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/* ---------------------------------- app ---------------------------------- */
+
+export function App() {
+  const [state, setState] = React.useState<SessionState | undefined>(undefined);
+  const [input, setInput] = React.useState("");
+  const [attachments, setAttachments] = React.useState<Attachment[]>([]);
+  const [toast, setToast] = React.useState<ToastState | undefined>(undefined);
+  const [slashIndex, setSlashIndex] = React.useState(0);
+  const [slashDismissed, setSlashDismissed] = React.useState(false);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [modal, setModal] = React.useState<ModalState>(undefined);
+  const [caret, setCaret] = React.useState(0);
+  const [completions, setCompletions] = React.useState<{ requestId: number; query: string; items: string[] } | undefined>(undefined);
+  const [fileIndex, setFileIndex] = React.useState(0);
+  const [fileDismissedAt, setFileDismissedAt] = React.useState<number | null>(null);
+  const [dialogs, setDialogs] = React.useState<UiDialogRequest[]>([]);
+  const activeDialog = dialogs[0];
+  const [treeModal, setTreeModal] = React.useState<{ tree: SessionTreeRow[]; leafId?: string } | undefined>(undefined);
+  const [visibleCount, setVisibleCount] = React.useState(60);
+
+  const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const stickRef = React.useRef(true);
+  const toastTimer = React.useRef<number | undefined>(undefined);
+  const requestSeq = React.useRef(0);
+
+  React.useEffect(() => {
+    const onMessage = (event: MessageEvent<HostToChatMessage>) => {
+      const message = event.data;
+      if (!message || typeof message !== "object") return;
+      switch (message.type) {
+        case "state":
+          setState(message.state);
+          break;
+        case "patch":
+          setState((previous) => (previous ? applyStatePatch(previous, message.patch) : previous));
+          break;
+        case "toast":
+          showToast(message.level, message.message);
+          break;
+        case "editorText":
+          setInput((previous) => {
+            const next = previous.trim().length > 0 ? `${previous}\n${message.text}` : message.text;
+            window.requestAnimationFrame(() => {
+              const element = textareaRef.current;
+              if (element) {
+                element.focus();
+                const position = element.value.length;
+                element.setSelectionRange(position, position);
+                setCaret(position);
+              }
+            });
+            return next;
+          });
+          break;
+        case "forkOptions":
+          setModal({ kind: "fork", messages: message.messages });
+          break;
+        case "fileCompletions":
+          if (message.requestId === requestSeq.current) {
+            setCompletions({ requestId: message.requestId, query: message.query, items: message.items });
+          }
+          break;
+        case "dialog":
+          setDialogs((previous) =>
+            previous.some((dialog) => dialog.id === message.request.id) ? previous : [...previous, message.request],
+          );
+          break;
+        case "dialogClose":
+          setDialogs((previous) => previous.filter((dialog) => dialog.id !== message.id));
+          break;
+        case "sessionTree":
+          setTreeModal({ tree: message.tree, leafId: message.leafId });
+          break;
+        default:
+          break;
+      }
+    };
+    window.addEventListener("message", onMessage);
+    post({ type: "ready" } satisfies ChatToHostMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  // Ctrl/Cmd+K focuses the composer.
+  React.useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        textareaRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Esc cancels the active extension dialog (capture so the composer does not abort a run).
+  React.useEffect(() => {
+    const dialog = activeDialog;
+    if (!dialog) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      post({ type: "dialogResponse", id: dialog.id, cancelled: true } satisfies ChatToHostMessage);
+      setDialogs((previous) => previous.filter((item) => item.id !== dialog.id));
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [activeDialog?.id]);
+
+  const showToast = (level: ToastState["level"], message: string) => {
+    const id = Date.now();
+    setToast({ level, message, id });
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => {
+      setToast((current) => (current && current.id === id ? undefined : current));
+    }, 4500);
+  };
+
+  // Auto-resize textarea.
+  React.useEffect(() => {
+    const element = textareaRef.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${Math.min(element.scrollHeight, 260)}px`;
+  }, [input]);
+
+  // Keep pinned to bottom while streaming.
+  const updatedAt = state?.updatedAt;
+  React.useEffect(() => {
+    const element = scrollRef.current;
+    if (!element || !stickRef.current) return;
+    element.scrollTop = element.scrollHeight;
+  }, [updatedAt]);
+
+  const status = state?.status ?? "starting";
+  const isStreaming = status === "streaming";
+  const isBroken = status === "error" || status === "exited";
+
+  const authIssue = React.useMemo(() => {
+    if (!state) return undefined;
+    const lastError = [...state.messages].reverse().find((message) => message.role === "assistant" && message.stopReason === "error");
+    const text = lastError?.errorMessage ?? (state.status === "error" ? state.error ?? "" : "");
+    if (/auth|api[\s_-]?key|credential|unauthori[sz]ed|forbidden|401|403|login|oauth|bearer/i.test(text)) return text;
+    if (state.status === "idle" && state.models.length === 0 && !state.model) return "No models are configured.";
+    return undefined;
+  }, [state]);
+
+  const slashQuery = input.startsWith("/") && !/\s/.test(input) ? input.slice(1).toLowerCase() : null;
+
+  const slashMatches = React.useMemo(() => {
+    if (!state || slashQuery === null) return [];
+    const all: UiCommand[] = [...BUILTIN_COMMANDS, ...state.commands.filter((c) => !BUILTIN_COMMANDS.some((b) => b.name === c.name))];
+    return all
+      .filter((command) => command.name.toLowerCase().includes(slashQuery) || (command.description ?? "").toLowerCase().includes(slashQuery))
+      .slice(0, 12);
+  }, [state, slashQuery]);
+
+  React.useEffect(() => {
+    setSlashIndex(0);
+    setSlashDismissed(false);
+  }, [slashQuery]);
+
+  // `@path` file completion token at the caret: (start of '@', query, end of token).
+  const fileToken = React.useMemo(() => {
+    const before = input.slice(0, caret);
+    const match = before.match(/(?:^|\s)@([^\s@]*)$/);
+    if (!match) return null;
+    const query = match[1];
+    return { query, start: before.length - query.length - 1, end: caret };
+  }, [input, caret]);
+
+  React.useEffect(() => {
+    setFileIndex(0);
+    setFileDismissedAt(null);
+  }, [fileToken?.start]);
+
+  React.useEffect(() => {
+    if (!fileToken || fileDismissedAt === fileToken.start) return;
+    const requestId = ++requestSeq.current;
+    const query = fileToken.query;
+    const timer = window.setTimeout(() => {
+      post({ type: "completeFiles", requestId, query } satisfies ChatToHostMessage);
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [fileToken?.query, fileToken?.start, fileDismissedAt]);
+
+  const fileMenuItems =
+    fileToken &&
+    fileDismissedAt !== fileToken.start &&
+    completions &&
+    completions.requestId === requestSeq.current &&
+    completions.query === fileToken.query
+      ? completions.items
+      : [];
+
+  const selectFile = (filePath: string) => {
+    if (!fileToken) return;
+    const isDir = filePath.endsWith("/");
+    const insertion = "@" + filePath + (isDir ? "" : " ");
+    const next = input.slice(0, fileToken.start) + insertion + input.slice(fileToken.end);
+    const nextCaret = fileToken.start + insertion.length;
+    setInput(next);
+    setCompletions(undefined);
+    if (isDir) {
+      // Keep completing inside the directory (the query becomes e.g. "src/").
+      setFileDismissedAt(null);
+    } else {
+      setFileDismissedAt(fileToken.start);
+    }
+    window.requestAnimationFrame(() => {
+      const element = textareaRef.current;
+      if (element) {
+        element.focus();
+        element.setSelectionRange(nextCaret, nextCaret);
+        setCaret(nextCaret);
+      }
+    });
+  };
+
+  const submit = () => {
+    const text = input.trim();
+    if (!text && attachments.length === 0) return;
+    if (text === "/new") {
+      post({ type: "newSession" } satisfies ChatToHostMessage);
+      setInput("");
+      return;
+    }
+    if (text === "/compact") {
+      post({ type: "compact" } satisfies ChatToHostMessage);
+      setInput("");
+      return;
+    }
+    post({
+      type: "prompt",
+      text: text || "Please look at the attached image(s).",
+      images: attachments.length > 0 ? attachments.map(({ data, mimeType }) => ({ data, mimeType })) : undefined,
+    } satisfies ChatToHostMessage);
+    setInput("");
+    setAttachments([]);
+    stickRef.current = true;
+  };
+
+  const selectCommand = (command: UiCommand) => {
+    setInput(`/${command.name} `);
+    setSlashDismissed(true);
+    textareaRef.current?.focus();
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (activeDialog) return;
+    if (fileMenuItems.length > 0 && fileToken) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setFileIndex((index) => (index + 1) % fileMenuItems.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setFileIndex((index) => (index - 1 + fileMenuItems.length) % fileMenuItems.length);
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        event.preventDefault();
+        selectFile(fileMenuItems[Math.min(fileIndex, fileMenuItems.length - 1)]);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setFileDismissedAt(fileToken.start);
+        return;
+      }
+    }
+    if (slashMatches.length > 0 && slashQuery !== null && !slashDismissed) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setSlashIndex((index) => (index + 1) % slashMatches.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setSlashIndex((index) => (index - 1 + slashMatches.length) % slashMatches.length);
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        event.preventDefault();
+        selectCommand(slashMatches[Math.min(slashIndex, slashMatches.length - 1)]);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSlashDismissed(true);
+        return;
+      }
+    }
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      submit();
+      return;
+    }
+    if (event.key === "Escape" && isStreaming) {
+      event.preventDefault();
+      post({ type: "abort" } satisfies ChatToHostMessage);
+    }
+  };
+
+  const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    const imageFiles: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) imageFiles.push(file);
+      }
+    }
+    if (imageFiles.length === 0) return;
+    event.preventDefault();
+    for (const file of imageFiles) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result ?? "");
+        const comma = result.indexOf(",");
+        if (comma < 0) return;
+        setAttachments((previous) => [...previous, { data: result.slice(comma + 1), mimeType: file.type || "image/png" }]);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const messages = state?.messages ?? [];
+  const toolCallIds = new Set<string>();
+  for (const message of messages) {
+    for (const block of message.content) {
+      if (block.type === "toolCall" && block.id) toolCallIds.add(block.id);
+    }
+  }
+  const visibleMessages = messages.filter((message) => {
+    if (message.role === "system") return false;
+    if (message.role === "toolResult" && message.toolCallId && (toolCallIds.has(message.toolCallId) || state?.tools[message.toolCallId])) {
+      return false;
+    }
+    return true;
+  });
+
+  const queueCount = (state?.queue.steering.length ?? 0) + (state?.queue.followUp.length ?? 0);
+  const hiddenMessageCount = Math.max(0, visibleMessages.length - visibleCount);
+  const shownMessages = hiddenMessageCount > 0 ? visibleMessages.slice(hiddenMessageCount) : visibleMessages;
+
+  return (
+    <div className="app">
+      <header className="header">
+        <div className="header-title" title={state?.cwd ?? ""}>
+          <span className={`status-dot status-dot-${status}`} />
+          <span className="header-title-text">{state?.title ?? "Pi Nook"}</span>
+        </div>
+        <div className="header-controls">
+          <button className="icon-button" title="New session" onClick={() => post({ type: "newSession" } satisfies ChatToHostMessage)}>
+            <Icon path={ICONS.plus} />
+          </button>
+          <button className="icon-button" title="Open Pi in terminal" onClick={() => post({ type: "openInTerminal" } satisfies ChatToHostMessage)}>
+            <Icon path={ICONS.terminal} />
+          </button>
+          <div className="menu-wrap">
+            <button className="icon-button" title="More actions" onClick={() => setMenuOpen((open) => !open)}>
+              <Icon path={ICONS.more} />
+            </button>
+            {menuOpen ? (
+              <>
+                <div className="menu-backdrop" onClick={() => setMenuOpen(false)} />
+                <div className="menu" role="menu">
+                  <button
+                    className="menu-item"
+                    disabled={isBroken}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      post({ type: "requestForkOptions" } satisfies ChatToHostMessage);
+                    }}
+                  >
+                    Fork from message…
+                  </button>
+                  <button
+                    className="menu-item"
+                    disabled={isBroken}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      post({ type: "clone" } satisfies ChatToHostMessage);
+                    }}
+                  >
+                    Clone session
+                  </button>
+                  <button
+                    className="menu-item"
+                    disabled={isBroken}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setModal({ kind: "rename", initial: state?.sessionName ?? "" });
+                    }}
+                  >
+                    Rename session…
+                  </button>
+                  <button
+                    className="menu-item"
+                    disabled={isBroken}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      post({ type: "compact" } satisfies ChatToHostMessage);
+                    }}
+                  >
+                    Compact context
+                  </button>
+                  <button
+                    className="menu-item"
+                    disabled={isBroken}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      post({ type: "exportHtml" } satisfies ChatToHostMessage);
+                    }}
+                  >
+                    Export HTML…
+                  </button>
+                  <button
+                    className="menu-item"
+                    disabled={isBroken}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      post({ type: "requestTree" } satisfies ChatToHostMessage);
+                    }}
+                  >
+                    Session tree…
+                  </button>
+                  <div className="menu-separator" />
+                  <button
+                    className="menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      post({ type: "login", provider: state?.model?.provider } satisfies ChatToHostMessage);
+                    }}
+                  >
+                    Login in terminal…
+                  </button>
+                  <button
+                    className="menu-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      post({ type: "showLogs" } satisfies ChatToHostMessage);
+                    }}
+                  >
+                    Show Logs
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </div>
+        </div>
+      </header>
+
+      <div
+        className="messages"
+        ref={scrollRef}
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          stickRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+        }}
+      >
+        {visibleMessages.length === 0 ? (
+          <div className="empty-state">
+            <div className="empty-title">Pi Nook</div>
+            <div className="empty-subtitle">
+              Ask Pi to inspect, edit, or run something in <code>{state?.cwd ?? "your workspace"}</code>.
+            </div>
+          </div>
+        ) : (
+          <>
+            {hiddenMessageCount > 0 ? (
+              <button className="load-earlier" onClick={() => setVisibleCount((count) => count + 60)}>
+                Show earlier messages ({hiddenMessageCount} hidden)
+              </button>
+            ) : null}
+            {shownMessages.map((message) => (
+              <MessageItem key={message.key} message={message} tools={state?.tools ?? {}} />
+            ))}
+          </>
+        )}
+      </div>
+
+      <div className="banners">
+        {state?.compacting ? <div className="banner banner-info">Compacting conversation context…</div> : null}
+        {state?.retry ? (
+          <div className="banner banner-warning">
+            Retrying ({state.retry.attempt}/{state.retry.maxAttempts})… {state.retry.errorMessage ?? ""}
+          </div>
+        ) : null}
+        {isBroken ? (
+          <div className="banner banner-error">
+            <div className="banner-error-text">{state?.error ?? (status === "exited" ? "Pi process exited" : "Pi is not running")}</div>
+            <div className="banner-actions">
+              <button className="button" onClick={() => post({ type: "retry" } satisfies ChatToHostMessage)}>
+                Retry
+              </button>
+              {authIssue ? (
+                <button
+                  className="button"
+                  onClick={() => post({ type: "login", provider: state?.model?.provider } satisfies ChatToHostMessage)}
+                >
+                  Login
+                </button>
+              ) : null}
+              <button className="button" onClick={() => post({ type: "installPi" } satisfies ChatToHostMessage)}>
+                Install Pi
+              </button>
+              <button className="button button-secondary" onClick={() => post({ type: "openInTerminal" } satisfies ChatToHostMessage)}>
+                Open Terminal
+              </button>
+              <button className="button button-secondary" onClick={() => post({ type: "showLogs" } satisfies ChatToHostMessage)}>
+                Show Logs
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {state?.versionWarning ? (
+          <div className="banner banner-warning">
+            <div className="banner-error-text">{state.versionWarning}</div>
+            <div className="banner-actions">
+              <button className="button button-secondary" onClick={() => post({ type: "showLogs" } satisfies ChatToHostMessage)}>
+                Show Logs
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {state?.trust?.required ? (
+          <div className="banner banner-warning">
+            <div className="banner-error-text">
+              This workspace has project-local Pi configuration ({state.trust.resources.join(", ")}) that Pi is not loading
+              because the folder is not trusted yet.
+            </div>
+            <div className="banner-actions">
+              <button className="button" onClick={() => post({ type: "trustWorkspace" } satisfies ChatToHostMessage)}>
+                Trust Workspace
+              </button>
+              <button className="button button-secondary" onClick={() => post({ type: "openInTerminal" } satisfies ChatToHostMessage)}>
+                Open Terminal
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {authIssue && !isBroken ? (
+          <div className="banner banner-warning">
+            <div className="banner-error-text">
+              Authentication may be required{state?.model?.provider ? ` for ${state.model.provider}` : ""}: {authIssue}
+            </div>
+            <div className="banner-actions">
+              <button
+                className="button"
+                onClick={() => post({ type: "login", provider: state?.model?.provider } satisfies ChatToHostMessage)}
+              >
+                Login
+              </button>
+              <button className="button button-secondary" onClick={() => post({ type: "openInTerminal" } satisfies ChatToHostMessage)}>
+                Open Terminal
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {queueCount > 0 && state ? (
+          <div className="banner banner-queue">
+            <div className="queue-items">
+              {state.queue.steering.map((item, index) => (
+                <div key={`s${index}`} className="queue-item">
+                  <span className="queue-tag">steer</span> {item}
+                </div>
+              ))}
+              {state.queue.followUp.map((item, index) => (
+                <div key={`f${index}`} className="queue-item">
+                  <span className="queue-tag">follow-up</span> {item}
+                </div>
+              ))}
+            </div>
+            <button className="button button-secondary" onClick={() => post({ type: "clearQueue" } satisfies ChatToHostMessage)}>
+              Clear
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="composer-area">
+        {(state?.widgets.aboveEditor ?? []).map((widget) => (
+          <div key={widget.key} className="widget">
+            {widget.lines.map((line, index) => (
+              <div key={index}>{line}</div>
+            ))}
+          </div>
+        ))}
+
+        {fileMenuItems.length > 0 && fileToken ? (
+          <div className="slash-menu file-menu">
+            <div className="completion-header">
+              Files matching <span className="completion-query">@{fileToken.query}</span>
+            </div>
+            {fileMenuItems.map((item, index) => (
+              <button
+                key={item}
+                className={`slash-item ${index === fileIndex ? "slash-item-active" : ""}`}
+                onMouseEnter={() => setFileIndex(index)}
+                onClick={() => selectFile(item)}
+              >
+                <span className="slash-name">{item}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {slashMatches.length > 0 && slashQuery !== null && !slashDismissed ? (
+          <div className="slash-menu">
+            {slashMatches.map((command, index) => (
+              <button
+                key={command.name}
+                className={`slash-item ${index === slashIndex ? "slash-item-active" : ""}`}
+                onMouseEnter={() => setSlashIndex(index)}
+                onClick={() => selectCommand(command)}
+              >
+                <span className="slash-name">/{command.name}</span>
+                {command.description ? <span className="slash-desc">{command.description}</span> : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {attachments.length > 0 ? (
+          <div className="attachments">
+            {attachments.map((attachment, index) => (
+              <div key={index} className="attachment">
+                <img src={`data:${attachment.mimeType};base64,${attachment.data}`} alt="attachment" />
+                <button
+                  className="attachment-remove"
+                  title="Remove"
+                  onClick={() => setAttachments((previous) => previous.filter((_, i) => i !== index))}
+                >
+                  <Icon path={ICONS.close} size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="composer">
+          <textarea
+            ref={textareaRef}
+            className="composer-input"
+            rows={1}
+            placeholder={isBroken ? "Pi is not running" : isStreaming ? "Pi is running — type to queue a message…" : "Message Pi…  (/ for commands, @ for files)"}
+            value={input}
+            disabled={isBroken}
+            onChange={(event) => {
+              setInput(event.target.value);
+              setCaret(event.target.selectionStart ?? event.target.value.length);
+            }}
+            onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+            onKeyUp={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+            onClick={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+          />
+          {isStreaming ? (
+            <button className="send-button send-button-stop" title="Stop (Esc)" onClick={() => post({ type: "abort" } satisfies ChatToHostMessage)}>
+              <Icon path={ICONS.stop} />
+            </button>
+          ) : (
+            <button className="send-button" title="Send (Enter)" disabled={isBroken || (!input.trim() && attachments.length === 0)} onClick={submit}>
+              <Icon path={ICONS.send} />
+            </button>
+          )}
+        </div>
+
+        {(state?.widgets.belowEditor ?? []).map((widget) => (
+          <div key={widget.key} className="widget">
+            {widget.lines.map((line, index) => (
+              <div key={index}>{line}</div>
+            ))}
+          </div>
+        ))}
+
+        {state && (state.models.length > 0 || state.thinkingLevels.length > 1 || Object.keys(state.statuses).length > 0) ? (
+        <div className="composer-footer">
+          <div className="composer-selectors">
+            {state && state.models.length > 0 ? (
+              <Dropdown
+                buttonTitle={state.model ? `${state.model.provider}/${state.model.id}` : "Model"}
+                disabled={isBroken}
+                buttonLabel={
+                  <span className="dropdown-label">{state.model ? state.model.name ?? state.model.id : "Select model"}</span>
+                }
+                options={state.models.map((model) => ({
+                  key: `${model.provider}/${model.id}`,
+                  label: model.name ?? model.id,
+                  hint: `${model.provider}/${model.id}`,
+                  active: state.model?.provider === model.provider && state.model?.id === model.id,
+                }))}
+                onSelect={(value) => {
+                  const slash = value.indexOf("/");
+                  if (slash <= 0) return;
+                  post({
+                    type: "setModel",
+                    provider: value.slice(0, slash),
+                    id: value.slice(slash + 1),
+                  } satisfies ChatToHostMessage);
+                }}
+              />
+            ) : null}
+            {state && state.thinkingLevels.length > 1 ? (
+              <Dropdown
+                buttonTitle="Thinking level"
+                disabled={isBroken}
+                buttonLabel={<span className="dropdown-label">Thinking: {state.thinkingLevel ?? "—"}</span>}
+                options={state.thinkingLevels.map((level) => ({
+                  key: level,
+                  label: level,
+                  active: state.thinkingLevel === level,
+                }))}
+                onSelect={(level) => post({ type: "setThinkingLevel", level } satisfies ChatToHostMessage)}
+              />
+            ) : null}
+          </div>
+          <div className="composer-statuses">
+            {state?.stats ? <StatsPill stats={state.stats} autoCompactionEnabled={state.autoCompactionEnabled} /> : null}
+            {Object.entries(state?.statuses ?? {}).map(([key, text]) => (
+              <span key={key} className="footer-status">
+                {text}
+              </span>
+            ))}
+          </div>
+        </div>
+        ) : null}
+      </div>
+
+      {toast ? <div className={`toast toast-${toast.level}`}>{toast.message}</div> : null}
+
+      {modal?.kind === "fork" ? <ForkModal messages={modal.messages} onClose={() => setModal(undefined)} /> : null}
+      {modal?.kind === "rename" ? <RenameModal initial={modal.initial} onClose={() => setModal(undefined)} /> : null}
+      {treeModal ? <SessionTreeModal tree={treeModal.tree} leafId={treeModal.leafId} onClose={() => setTreeModal(undefined)} /> : null}
+      {activeDialog ? (
+        <ExtensionDialog
+          key={activeDialog.id}
+          request={activeDialog}
+          onRespond={(payload) => {
+            post({ type: "dialogResponse", id: activeDialog.id, ...payload } satisfies ChatToHostMessage);
+            setDialogs((previous) => previous.filter((dialog) => dialog.id !== activeDialog.id));
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
