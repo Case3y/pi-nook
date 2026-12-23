@@ -204,10 +204,10 @@ export class ChatPanelManager implements vscode.Disposable {
         case "completeFiles": {
           try {
             const items = await findFileCompletions(session.cwd, message.query);
-            send({ type: "fileCompletions", requestId: message.requestId, query: message.query, items });
+            send({ type: "fileCompletions", requestId: message.requestId, query: message.query, start: message.start, items });
           } catch (error) {
             this.logger.error("File completion failed", error);
-            send({ type: "fileCompletions", requestId: message.requestId, query: message.query, items: [] });
+            send({ type: "fileCompletions", requestId: message.requestId, query: message.query, start: message.start, items: [] });
           }
           break;
         }

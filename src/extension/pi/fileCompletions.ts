@@ -90,8 +90,62 @@ export function clearFileCache(): void {
 }
 
 export async function findFileCompletions(cwd: string, query: string, limit = 30): Promise<string[]> {
-  const entries = await collectPaths(cwd);
   const q = query.toLowerCase().replace(/\\/g, "/");
+
+  // With a path prefix (e.g. "test/" or "src/extension/"), list the target
+  // directory directly. This keeps completing inside that folder even when the
+  // global file cache is truncated, and avoids returning only the folder itself.
+  const lastSlash = q.lastIndexOf("/");
+  if (lastSlash >= 0) {
+    const dirPrefix = q.slice(0, lastSlash + 1);
+    const nameQuery = q.slice(lastSlash + 1);
+    const dirPath = path.resolve(cwd, dirPrefix);
+    const relative = path.relative(path.resolve(cwd), dirPath);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) return [];
+
+    let dirents: fs.Dirent[];
+    try {
+      dirents = await fs.promises.readdir(dirPath, { withFileTypes: true });
+    } catch {
+      // Directory does not exist (yet) or is unreadable: fall back to the global list.
+      return fallbackFromCache(cwd, q, limit);
+    }
+
+    const scored: { path: string; score: number; isDir: boolean }[] = [];
+    for (const entry of dirents) {
+      if (entry.isSymbolicLink()) continue;
+      const isDir = entry.isDirectory();
+      if (isDir && IGNORED_DIRS.has(entry.name)) continue;
+      if (!isDir && !entry.isFile()) continue;
+
+      const lowerName = entry.name.toLowerCase();
+      let score = -1;
+      if (!nameQuery) score = 0;
+      else if (lowerName === nameQuery) score = 0;
+      else if (lowerName.startsWith(nameQuery)) score = 1;
+      else if (lowerName.includes(nameQuery)) score = 2;
+      if (score < 0) continue;
+
+      scored.push({
+        path: `${dirPrefix}${entry.name}${isDir ? "/" : ""}`,
+        score,
+        isDir,
+      });
+    }
+
+    scored.sort((a, b) => {
+      if (a.score !== b.score) return a.score - b.score;
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.path.localeCompare(b.path);
+    });
+    return scored.slice(0, limit).map((item) => item.path);
+  }
+
+  return fallbackFromCache(cwd, q, limit);
+}
+
+async function fallbackFromCache(cwd: string, q: string, limit: number): Promise<string[]> {
+  const entries = await collectPaths(cwd);
 
   if (!q) {
     return [...entries]

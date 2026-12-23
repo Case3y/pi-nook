@@ -245,7 +245,7 @@ export type HostToChatMessage =
   | { type: "toast"; level: "info" | "warning" | "error"; message: string }
   | { type: "editorText"; text: string }
   | { type: "forkOptions"; messages: ForkMessageOption[] }
-  | { type: "fileCompletions"; requestId: number; query: string; items: string[] }
+  | { type: "fileCompletions"; requestId: number; query: string; start: number; items: string[] }
   | { type: "dialog"; request: UiDialogRequest }
   | { type: "dialogClose"; id: string }
   | { type: "sessionTree"; tree: SessionTreeRow[]; leafId?: string };
@@ -270,7 +270,7 @@ export type ChatToHostMessage =
   | { type: "login"; provider?: string }
   | { type: "showLogs" }
   | { type: "dialogResponse"; id: string; value?: string; confirmed?: boolean; cancelled?: boolean }
-  | { type: "completeFiles"; requestId: number; query: string }
+  | { type: "completeFiles"; requestId: number; query: string; start: number }
   | { type: "openInTerminal" }
   | { type: "installPi" }
   | { type: "openLink"; url: string }

@@ -43,8 +43,8 @@ test("findFileCompletions ranks exact, basename prefix, path prefix, then substr
     assert.ok(results.includes("docs/about-session.md"));
     assert.ok(!results.includes("README.md"));
 
-    const byPath = await findFileCompletions(root, "src/ext", 10);
-    assert.deepEqual(byPath, ["src/extension/", "src/extension/pi/", "src/extension/pi/session.ts"]);
+    const byPath = await findFileCompletions(root, "src/exte", 10);
+    assert.deepEqual(byPath, ["src/extension/"]);
 
     const empty = await findFileCompletions(root, "", 3);
     assert.equal(empty.length, 3);
@@ -61,17 +61,36 @@ test("findFileCompletions includes directories (with trailing slash) and prefers
     clearFileCache();
 
     const inSrc = await findFileCompletions(root, "src/", 10);
-    assert.ok(inSrc.includes("src/"));
     assert.ok(inSrc.includes("src/extension/"));
     assert.ok(inSrc.includes("src/index.ts"));
-    assert.ok(inSrc.indexOf("src/") < inSrc.indexOf("src/index.ts"));
+    assert.equal(inSrc.includes("src/"), false);
+    assert.ok(inSrc.indexOf("src/extension/") < inSrc.indexOf("src/index.ts"));
 
-    const byName = await findFileCompletions(root, "ext", 10);
-    assert.ok(byName.includes("src/extension/"));
+    const byName = await findFileCompletions(root, "src/ext", 10);
+    assert.deepEqual(byName, ["src/extension/"]);
 
     const empty = await findFileCompletions(root, "", 10);
     assert.ok(empty.includes("src/"));
     assert.ok(empty.includes("docs/"));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("findFileCompletions lists children after a trailing slash (e.g. @test/)", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-files-"));
+  try {
+    makeTree(root, ["test/alpha.test.ts", "test/beta.test.ts", "test/fixtures/data.json", "test/other.md", "other/test/not-included.ts"]);
+    clearFileCache();
+
+    const children = await findFileCompletions(root, "test/", 10);
+    assert.deepEqual(children, ["test/fixtures/", "test/alpha.test.ts", "test/beta.test.ts", "test/other.md"]);
+
+    const prefixed = await findFileCompletions(root, "test/al", 10);
+    assert.deepEqual(prefixed, ["test/alpha.test.ts"]);
+
+    const nested = await findFileCompletions(root, "test/fixtures/", 10);
+    assert.deepEqual(nested, ["test/fixtures/data.json"]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

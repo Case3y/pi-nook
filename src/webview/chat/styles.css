@@ -1621,3 +1621,36 @@ button {
   word-break: break-word;
   max-height: 200px;
 }
+
+/* --------------------------- image attachment input ---------------------- */
+
+.attach-button {
+  align-self: flex-end;
+  flex-shrink: 0;
+  margin-bottom: 1px;
+}
+
+.attach-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.composer-area.drag-over .composer {
+  border-color: var(--vscode-focusBorder, #3794ff);
+  box-shadow: 0 0 0 1px var(--vscode-focusBorder, #3794ff);
+}
+
+.drop-hint {
+  position: absolute;
+  inset: 6px 10px 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--vscode-focusBorder, #3794ff);
+  border-radius: 8px;
+  background: var(--vscode-editorWidget-background, rgba(37, 37, 38, 0.92));
+  color: var(--vscode-foreground, inherit);
+  font-size: 12px;
+  pointer-events: none;
+}

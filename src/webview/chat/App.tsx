@@ -25,8 +25,51 @@ const BUILTIN_COMMANDS: UiCommand[] = [
 ];
 
 interface Attachment {
+  id: string;
+  name: string;
   data: string;
   mimeType: string;
+}
+
+const MAX_ATTACHMENTS = 10;
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+
+function readImageFile(file: File, id: string): Promise<Attachment> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read image"));
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const comma = result.indexOf(",");
+      if (comma < 0) {
+        reject(new Error("Unsupported image data"));
+        return;
+      }
+      const header = result.slice(0, comma);
+      const mimeFromData = header.match(/^data:([^;]+)/)?.[1];
+      resolve({
+        id,
+        name: file.name || "image",
+        data: result.slice(comma + 1),
+        mimeType: file.type || mimeFromData || "image/png",
+      });
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function isImageFile(file: File): boolean {
+  if (file.type) return file.type.startsWith("image/");
+  return /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name);
+}
+
+function userMessageText(message: UiMessage): string {
+  if (message.role !== "user") return "";
+  return message.content
+    .filter((block) => block.type === "text")
+    .map((block) => (block.type === "text" ? block.text : ""))
+    .join("\n")
+    .trim();
 }
 
 interface ToastState {
@@ -53,6 +96,8 @@ const ICONS = {
   chevron: "M9 6l6 6-6 6",
   more: "M5 12h.01M12 12h.01M19 12h.01",
   chevronUp: "M6 15l6-6 6 6",
+  image:
+    "M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M8.5 9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M21 15l-4.5-4.5a1.5 1.5 0 0 0-2.12 0L6 19",
 };
 
 /* ------------------------------ thinking block --------------------------- */
@@ -571,19 +616,25 @@ export function App() {
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [modal, setModal] = React.useState<ModalState>(undefined);
   const [caret, setCaret] = React.useState(0);
-  const [completions, setCompletions] = React.useState<{ requestId: number; query: string; items: string[] } | undefined>(undefined);
+  const [completions, setCompletions] = React.useState<{ requestId: number; query: string; start: number; items: string[] } | undefined>(undefined);
   const [fileIndex, setFileIndex] = React.useState(0);
   const [fileDismissedAt, setFileDismissedAt] = React.useState<number | null>(null);
+  const [fileCompletionNonce, setFileCompletionNonce] = React.useState(0);
+  const [dragOver, setDragOver] = React.useState(false);
+  const [inputHistory, setInputHistory] = React.useState<string[]>([]);
+  const [historyPos, setHistoryPos] = React.useState<number | null>(null);
   const [dialogs, setDialogs] = React.useState<UiDialogRequest[]>([]);
   const activeDialog = dialogs[0];
   const [treeModal, setTreeModal] = React.useState<{ tree: SessionTreeRow[]; leafId?: string } | undefined>(undefined);
   const [visibleCount, setVisibleCount] = React.useState(60);
 
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const stickRef = React.useRef(true);
   const toastTimer = React.useRef<number | undefined>(undefined);
   const requestSeq = React.useRef(0);
+  const attachmentSeq = React.useRef(0);
 
   React.useEffect(() => {
     const onMessage = (event: MessageEvent<HostToChatMessage>) => {
@@ -619,7 +670,7 @@ export function App() {
           break;
         case "fileCompletions":
           if (message.requestId === requestSeq.current) {
-            setCompletions({ requestId: message.requestId, query: message.query, items: message.items });
+            setCompletions({ requestId: message.requestId, query: message.query, start: message.start, items: message.items });
           }
           break;
         case "dialog":
@@ -641,6 +692,16 @@ export function App() {
     post({ type: "ready" } satisfies ChatToHostMessage);
     return () => window.removeEventListener("message", onMessage);
   }, []);
+
+  // Load sent user messages from the session for ↑/↓ history navigation.
+  React.useEffect(() => {
+    const texts = (state?.messages ?? [])
+      .filter((message) => message.role === "user")
+      .map(userMessageText)
+      .filter((text) => text.length > 0);
+    setInputHistory(texts);
+    setHistoryPos(null);
+  }, [state?.sessionKey, state?.sessionId]);
 
   // Ctrl/Cmd+K focuses the composer.
   React.useEffect(() => {
@@ -676,6 +737,36 @@ export function App() {
     toastTimer.current = window.setTimeout(() => {
       setToast((current) => (current && current.id === id ? undefined : current));
     }, 4500);
+  };
+
+  const addImageFiles = (files: File[]) => {
+    const imageFiles = files.filter(isImageFile);
+    if (imageFiles.length === 0) {
+      if (files.length > 0) showToast("warning", "Only image attachments are supported.");
+      return;
+    }
+    if (imageFiles.length < files.length) {
+      showToast("warning", "Only image files were attached; other files are not supported.");
+    }
+
+    let accepted = 0;
+    for (const file of imageFiles) {
+      if (attachments.length + accepted >= MAX_ATTACHMENTS) {
+        showToast("warning", `You can attach at most ${MAX_ATTACHMENTS} images.`);
+        break;
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        showToast("warning", `Image "${file.name}" is too large (max ${Math.round(MAX_IMAGE_BYTES / (1024 * 1024))} MB).`);
+        continue;
+      }
+      accepted++;
+      const id = `img-${++attachmentSeq.current}`;
+      readImageFile(file, id)
+        .then((attachment) => {
+          setAttachments((previous) => (previous.length >= MAX_ATTACHMENTS ? previous : [...previous, attachment]));
+        })
+        .catch(() => showToast("error", `Failed to read image "${file.name}".`));
+    }
   };
 
   // Auto-resize textarea.
@@ -734,24 +825,27 @@ export function App() {
   React.useEffect(() => {
     setFileIndex(0);
     setFileDismissedAt(null);
+  }, [fileToken?.start, fileToken?.query]);
+
+  // Clear old results only when a different `@token` starts, so typing within
+  // the same token keeps the previous menu visible until fresh results arrive.
+  React.useEffect(() => {
+    setCompletions(undefined);
   }, [fileToken?.start]);
 
   React.useEffect(() => {
     if (!fileToken || fileDismissedAt === fileToken.start) return;
-    const requestId = ++requestSeq.current;
     const query = fileToken.query;
+    const start = fileToken.start;
     const timer = window.setTimeout(() => {
-      post({ type: "completeFiles", requestId, query } satisfies ChatToHostMessage);
-    }, 90);
+      const requestId = ++requestSeq.current;
+      post({ type: "completeFiles", requestId, query, start } satisfies ChatToHostMessage);
+    }, 60);
     return () => window.clearTimeout(timer);
-  }, [fileToken?.query, fileToken?.start, fileDismissedAt]);
+  }, [fileToken?.query, fileToken?.start, fileDismissedAt, fileCompletionNonce]);
 
   const fileMenuItems =
-    fileToken &&
-    fileDismissedAt !== fileToken.start &&
-    completions &&
-    completions.requestId === requestSeq.current &&
-    completions.query === fileToken.query
+    fileToken && fileDismissedAt !== fileToken.start && completions && completions.start === fileToken.start
       ? completions.items
       : [];
 
@@ -766,6 +860,7 @@ export function App() {
     if (isDir) {
       // Keep completing inside the directory (the query becomes e.g. "src/").
       setFileDismissedAt(null);
+      setFileCompletionNonce((value) => value + 1);
     } else {
       setFileDismissedAt(fileToken.start);
     }
@@ -785,16 +880,21 @@ export function App() {
     if (text === "/new") {
       post({ type: "newSession" } satisfies ChatToHostMessage);
       setInput("");
+      setHistoryPos(null);
       return;
     }
     if (text === "/compact") {
       post({ type: "compact" } satisfies ChatToHostMessage);
       setInput("");
+      setHistoryPos(null);
       return;
     }
+    const outgoingText = text || "Please look at the attached image(s).";
+    setInputHistory((previous) => (previous.length > 0 && previous[previous.length - 1] === outgoingText ? previous : [...previous, outgoingText]));
+    setHistoryPos(null);
     post({
       type: "prompt",
-      text: text || "Please look at the attached image(s).",
+      text: outgoingText,
       images: attachments.length > 0 ? attachments.map(({ data, mimeType }) => ({ data, mimeType })) : undefined,
     } satisfies ChatToHostMessage);
     setInput("");
@@ -806,6 +906,22 @@ export function App() {
     setInput(`/${command.name} `);
     setSlashDismissed(true);
     textareaRef.current?.focus();
+  };
+
+  const applyHistoryValue = (value: string) => {
+    setInput(value);
+    setCompletions(undefined);
+    setFileDismissedAt(null);
+    setSlashDismissed(false);
+    window.requestAnimationFrame(() => {
+      const element = textareaRef.current;
+      if (element) {
+        element.focus();
+        const position = value.length;
+        element.setSelectionRange(position, position);
+        setCaret(position);
+      }
+    });
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -854,6 +970,42 @@ export function App() {
         return;
       }
     }
+    if (
+      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.nativeEvent.isComposing
+    ) {
+      const target = event.currentTarget;
+      const start = target.selectionStart ?? 0;
+      const end = target.selectionEnd ?? 0;
+      const browsing = historyPos !== null;
+
+      if (event.key === "ArrowUp") {
+        const onFirstLine = !input.slice(0, start).includes("\n");
+        if ((browsing || onFirstLine) && inputHistory.length > 0) {
+          event.preventDefault();
+          if (browsing && historyPos <= 0) return;
+          const nextPos = browsing ? Math.max(0, historyPos - 1) : inputHistory.length - 1;
+          setHistoryPos(nextPos);
+          applyHistoryValue(inputHistory[nextPos] ?? "");
+          return;
+        }
+      } else if (browsing) {
+        event.preventDefault();
+        if (historyPos < inputHistory.length - 1) {
+          const nextPos = historyPos + 1;
+          setHistoryPos(nextPos);
+          applyHistoryValue(inputHistory[nextPos] ?? "");
+        } else {
+          setHistoryPos(null);
+          applyHistoryValue("");
+        }
+        return;
+      }
+    }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       submit();
@@ -877,16 +1029,7 @@ export function App() {
     }
     if (imageFiles.length === 0) return;
     event.preventDefault();
-    for (const file of imageFiles) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result ?? "");
-        const comma = result.indexOf(",");
-        if (comma < 0) return;
-        setAttachments((previous) => [...previous, { data: result.slice(comma + 1), mimeType: file.type || "image/png" }]);
-      };
-      reader.readAsDataURL(file);
-    }
+    addImageFiles(imageFiles);
   };
 
   const messages = state?.messages ?? [];
@@ -1144,7 +1287,24 @@ export function App() {
         ) : null}
       </div>
 
-      <div className="composer-area">
+      <div
+        className={`composer-area ${dragOver ? "drag-over" : ""}`}
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes("Files")) {
+            event.preventDefault();
+            setDragOver(true);
+          }
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false);
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragOver(false);
+          addImageFiles(Array.from(event.dataTransfer.files));
+        }}
+      >
+        {dragOver ? <div className="drop-hint">Drop images to attach</div> : null}
         {(state?.widgets.aboveEditor ?? []).map((widget) => (
           <div key={widget.key} className="widget">
             {widget.lines.map((line, index) => (
@@ -1189,13 +1349,13 @@ export function App() {
 
         {attachments.length > 0 ? (
           <div className="attachments">
-            {attachments.map((attachment, index) => (
-              <div key={index} className="attachment">
-                <img src={`data:${attachment.mimeType};base64,${attachment.data}`} alt="attachment" />
+            {attachments.map((attachment) => (
+              <div key={attachment.id} className="attachment" title={attachment.name}>
+                <img src={`data:${attachment.mimeType};base64,${attachment.data}`} alt={attachment.name} />
                 <button
                   className="attachment-remove"
                   title="Remove"
-                  onClick={() => setAttachments((previous) => previous.filter((_, i) => i !== index))}
+                  onClick={() => setAttachments((previous) => previous.filter((item) => item.id !== attachment.id))}
                 >
                   <Icon path={ICONS.close} size={12} />
                 </button>
@@ -1204,7 +1364,29 @@ export function App() {
           </div>
         ) : null}
 
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          style={{ display: "none" }}
+          onChange={(event) => {
+            const files = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = "";
+            if (files.length > 0) addImageFiles(files);
+          }}
+        />
+
         <div className="composer">
+          <button
+            type="button"
+            className="icon-button attach-button"
+            title="Attach images"
+            disabled={isBroken}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Icon path={ICONS.image} />
+          </button>
           <textarea
             ref={textareaRef}
             className="composer-input"
@@ -1215,6 +1397,7 @@ export function App() {
             onChange={(event) => {
               setInput(event.target.value);
               setCaret(event.target.selectionStart ?? event.target.value.length);
+              setHistoryPos(null);
             }}
             onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
             onKeyUp={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
