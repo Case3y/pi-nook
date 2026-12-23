@@ -31,6 +31,9 @@ const META_KEYS = [
   "stderrTail",
   "stats",
   "autoCompactionEnabled",
+  "autoRetryEnabled",
+  "steeringMode",
+  "followUpMode",
   "updatedAt",
 ] as const;
 

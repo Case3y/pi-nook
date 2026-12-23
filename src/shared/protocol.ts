@@ -190,6 +190,8 @@ export interface SessionTreeRow {
   onActiveBranch?: boolean;
 }
 
+export type QueueMode = "all" | "one-at-a-time";
+
 export interface SessionState {
   sessionKey: string;
   title: string;
@@ -213,6 +215,11 @@ export interface SessionState {
   sessionName?: string;
   widgets: UiWidgets;
   statuses: Record<string, string>;
+  /** Mirrors Pi's get_state.autoCompactionEnabled (shown as "(auto)" in the footer). */
+  autoCompactionEnabled?: boolean;
+  autoRetryEnabled?: boolean;
+  steeringMode?: QueueMode;
+  followUpMode?: QueueMode;
   /** Project-local Pi resources that are not loaded because the folder is not trusted. */
   trust?: { required: boolean; resources: string[] };
   /** Warning when the installed Pi version differs from the protocol version this extension targets. */
@@ -221,8 +228,6 @@ export interface SessionState {
   stderrTail?: string[];
   /** Token usage, cost and context window usage (from get_session_stats). */
   stats?: UiStats;
-  /** Mirrors Pi's get_state.autoCompactionEnabled (shown as "(auto)" in the footer). */
-  autoCompactionEnabled?: boolean;
   updatedAt: number;
 }
 
@@ -271,6 +276,11 @@ export type ChatToHostMessage =
   | { type: "login"; provider?: string }
   | { type: "logout"; provider?: string }
   | { type: "reload" }
+  | { type: "setAutoCompaction"; enabled: boolean }
+  | { type: "setAutoRetry"; enabled: boolean }
+  | { type: "setSteeringMode"; mode: QueueMode }
+  | { type: "setFollowUpMode"; mode: QueueMode }
+  | { type: "openSettingsFile"; target: "user" | "project" | "vscode" }
   | { type: "showLogs" }
   | { type: "dialogResponse"; id: string; value?: string; confirmed?: boolean; cancelled?: boolean }
   | { type: "completeFiles"; requestId: number; query: string; start: number }

@@ -4,6 +4,7 @@ import { ConversationStore } from "../store/conversationStore";
 import type { Logger } from "../logger";
 import type { UiHost } from "../ui/uiHost";
 import type {
+  QueueMode,
   SessionState,
   SessionStatus,
   SessionSummary,
@@ -20,6 +21,7 @@ import { computeStatePatch, isEmptyPatch } from "../../shared/patch";
 import type { ExtensionUiRequest, ExtensionUiResponse, PiEvent } from "../../shared/pi-types";
 import { PiRpcClient, RpcError, type RpcLaunch } from "./rpcClient";
 import { getProjectTrustInfo, saveProjectTrustDecision, type TrustInfo } from "./projectTrust";
+import { resolveAgentDir } from "./sessionStore";
 import { flattenSessionTree } from "./sessionTree";
 
 export interface SessionOptions {
@@ -136,6 +138,9 @@ export class Session {
   private stderrTail: string[] = [];
   private stats: UiStats | undefined;
   private autoCompactionEnabled: boolean | undefined;
+  private autoRetryEnabled: boolean | undefined;
+  private steeringMode: QueueMode | undefined;
+  private followUpMode: QueueMode | undefined;
   private statsInFlight = false;
   private pendingChanges: StoreChange[] = [];
   private lastEmittedState: SessionState | undefined;
@@ -227,6 +232,9 @@ export class Session {
     this.stderrTail = [];
     this.stats = undefined;
     this.autoCompactionEnabled = undefined;
+    this.autoRetryEnabled = undefined;
+    this.steeringMode = undefined;
+    this.followUpMode = undefined;
     this.statsInFlight = false;
     this.pendingChanges = [];
     this.lastEmittedState = undefined;
@@ -286,6 +294,9 @@ export class Session {
     const state = await client.request<any>({ type: "get_state" });
     if (generation !== this.generation) return;
     this.applyState(state);
+    if (typeof this.autoRetryEnabled !== "boolean") {
+      this.autoRetryEnabled = this.readAutoRetryEnabled();
+    }
     this.updateTrust();
 
     const [messages, models, commands, levels, stats] = await Promise.allSettled([
@@ -352,6 +363,9 @@ export class Session {
     }
     if (typeof state.thinkingLevel === "string") this.thinkingLevel = state.thinkingLevel;
     if (typeof state.autoCompactionEnabled === "boolean") this.autoCompactionEnabled = state.autoCompactionEnabled;
+    if (typeof state.autoRetryEnabled === "boolean") this.autoRetryEnabled = state.autoRetryEnabled;
+    if (state.steeringMode === "all" || state.steeringMode === "one-at-a-time") this.steeringMode = state.steeringMode;
+    if (state.followUpMode === "all" || state.followUpMode === "one-at-a-time") this.followUpMode = state.followUpMode;
     if (typeof state.sessionId === "string") this.sessionId = state.sessionId;
     if (typeof state.sessionFile === "string") this.sessionFile = state.sessionFile;
     if (typeof state.sessionName === "string" && state.sessionName.length > 0) {
@@ -697,6 +711,62 @@ export class Session {
     this.scheduleEmit(true);
   }
 
+  async setAutoCompaction(enabled: boolean): Promise<void> {
+    const client = this.requireClient();
+    await client.request({ type: "set_auto_compaction", enabled });
+    this.autoCompactionEnabled = enabled;
+    this.scheduleEmit(true);
+  }
+
+  async setAutoRetry(enabled: boolean): Promise<void> {
+    const client = this.requireClient();
+    await client.request({ type: "set_auto_retry", enabled });
+    this.autoRetryEnabled = enabled;
+    this.scheduleEmit(true);
+  }
+
+  async setSteeringMode(mode: QueueMode): Promise<void> {
+    const client = this.requireClient();
+    await client.request({ type: "set_steering_mode", mode });
+    this.steeringMode = mode;
+    this.scheduleEmit(true);
+  }
+
+  async setFollowUpMode(mode: QueueMode): Promise<void> {
+    const client = this.requireClient();
+    await client.request({ type: "set_follow_up_mode", mode });
+    this.followUpMode = mode;
+    this.scheduleEmit(true);
+  }
+
+  getSettingsPaths(): { user: string; project: string } {
+    return {
+      user: path.join(resolveAgentDir(this.cwd, this.args, this.env()), "settings.json"),
+      project: path.join(this.cwd, ".pi", "settings.json"),
+    };
+  }
+
+  /** `get_state` does not expose autoRetryEnabled; read the same setting Pi loads at startup. */
+  private readAutoRetryEnabled(): boolean {
+    const readRetryEnabled = (file: string): boolean | undefined => {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+        const value = parsed?.retry?.enabled;
+        return typeof value === "boolean" ? value : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const paths = this.getSettingsPaths();
+    let value = readRetryEnabled(paths.user);
+    const trust = getProjectTrustInfo({ cwd: this.cwd, args: this.args, env: this.env() });
+    if (!trust.required) {
+      const projectValue = readRetryEnabled(paths.project);
+      if (projectValue !== undefined) value = projectValue;
+    }
+    return value ?? true;
+  }
+
   async getForkMessages(): Promise<{ entryId: string; text: string }[]> {
     const client = this.requireClient();
     const data = await client.request<any>({ type: "get_fork_messages" });
@@ -867,6 +937,9 @@ export class Session {
       stderrTail: this.stderrTail.slice(-10),
       stats: this.stats,
       autoCompactionEnabled: this.autoCompactionEnabled,
+      autoRetryEnabled: this.autoRetryEnabled,
+      steeringMode: this.steeringMode,
+      followUpMode: this.followUpMode,
       updatedAt: this.updatedAt,
     };
   }

@@ -5,6 +5,7 @@ import type {
   ChatToHostMessage,
   ForkMessageOption,
   HostToChatMessage,
+  QueueMode,
   SessionState,
   SessionTreeRow,
   UiCommand,
@@ -35,12 +36,13 @@ const BUILTIN_COMMANDS: UiCommand[] = [
   { name: "logout", description: "Log out of a provider in the terminal", source: "builtin", argumentHint: "[provider]" },
   { name: "trust", description: "Trust this workspace for Pi project resources", source: "builtin" },
   { name: "reload", description: "Restart Pi and reload commands and models", source: "builtin" },
+  { name: "settings", description: "Session settings and Pi config files", source: "builtin" },
   { name: "help", description: "Show keyboard shortcuts and commands", source: "builtin" },
   { name: "hotkeys", description: "Show keyboard shortcuts", source: "builtin" },
 ];
 
 const COMMAND_ALIASES: Record<string, string> = { rename: "name" };
-const KNOWN_TUI_COMMANDS = ["settings", "resume", "import", "scoped-models", "llama", "mcp", "share", "bug", "changelog", "quit"];
+const KNOWN_TUI_COMMANDS = ["resume", "import", "scoped-models", "llama", "mcp", "share", "bug", "changelog", "quit"];
 
 function sourceLabel(source: string | undefined): string {
   switch (source) {
@@ -366,6 +368,7 @@ type ModalState =
   | { kind: "model" }
   | { kind: "thinking" }
   | { kind: "sessionInfo" }
+  | { kind: "settings" }
   | { kind: "help" }
   | undefined;
 
@@ -582,6 +585,157 @@ function HelpModal({ onClose }: { onClose: () => void }) {
             </div>
           ))}
         </div>
+      </div>
+    </ModalShell>
+  );
+}
+
+function SettingsModal({ state, onClose }: { state: SessionState | undefined; onClose: () => void }) {
+  if (!state) {
+    return (
+      <ModalShell title="Pi settings" onClose={onClose}>
+        <div className="modal-body">
+          <div className="modal-hint">No active session.</div>
+        </div>
+      </ModalShell>
+    );
+  }
+  const modelValue = state.model ? `${state.model.provider}/${state.model.id}` : "";
+  const queueModes: QueueMode[] = ["one-at-a-time", "all"];
+  return (
+    <ModalShell title="Pi settings" onClose={onClose}>
+      <div className="settings-body">
+        <div className="settings-section-title">Session settings</div>
+        <div className="settings-hint">
+          Changes are sent to Pi and saved to the Pi agent settings file, so they also apply to new sessions.
+        </div>
+
+        <div className="settings-row">
+          <div className="settings-label-col">
+            <div className="settings-label">Model</div>
+            <div className="settings-desc">Current model for this session</div>
+          </div>
+          <select
+            className="modal-input settings-select"
+            value={modelValue}
+            onChange={(event) => {
+              const value = event.target.value;
+              const slash = value.indexOf("/");
+              if (slash <= 0) return;
+              post({ type: "setModel", provider: value.slice(0, slash), id: value.slice(slash + 1) } satisfies ChatToHostMessage);
+            }}
+          >
+            {!state.model ? <option value="">(no model)</option> : null}
+            {state.models.map((model) => {
+              const value = `${model.provider}/${model.id}`;
+              return (
+                <option key={value} value={value}>
+                  {model.name ?? model.id}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+
+        <div className="settings-row">
+          <div className="settings-label-col">
+            <div className="settings-label">Thinking level</div>
+            <div className="settings-desc">Reasoning effort for models that support it</div>
+          </div>
+          <select
+            className="modal-input settings-select"
+            value={state.thinkingLevel ?? ""}
+            onChange={(event) => post({ type: "setThinkingLevel", level: event.target.value } satisfies ChatToHostMessage)}
+          >
+            {state.thinkingLevel ? null : <option value="">(default)</option>}
+            {state.thinkingLevels.map((level) => (
+              <option key={level} value={level}>
+                {level}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <label className="settings-row settings-check-row">
+          <div className="settings-label-col">
+            <div className="settings-label">Auto compaction</div>
+            <div className="settings-desc">Automatically summarize older context when the context window is nearly full</div>
+          </div>
+          <input
+            type="checkbox"
+            className="settings-checkbox"
+            checked={state.autoCompactionEnabled ?? true}
+            onChange={(event) => post({ type: "setAutoCompaction", enabled: event.target.checked } satisfies ChatToHostMessage)}
+          />
+        </label>
+
+        <label className="settings-row settings-check-row">
+          <div className="settings-label-col">
+            <div className="settings-label">Auto retry</div>
+            <div className="settings-desc">Automatically retry transient provider errors (overloaded, rate limit, 5xx)</div>
+          </div>
+          <input
+            type="checkbox"
+            className="settings-checkbox"
+            checked={state.autoRetryEnabled ?? true}
+            onChange={(event) => post({ type: "setAutoRetry", enabled: event.target.checked } satisfies ChatToHostMessage)}
+          />
+        </label>
+
+        <div className="settings-row">
+          <div className="settings-label-col">
+            <div className="settings-label">Steering mode</div>
+            <div className="settings-desc">How queued steering messages are delivered while Pi is running</div>
+          </div>
+          <select
+            className="modal-input settings-select"
+            value={state.steeringMode ?? "one-at-a-time"}
+            onChange={(event) => post({ type: "setSteeringMode", mode: event.target.value as QueueMode } satisfies ChatToHostMessage)}
+          >
+            {queueModes.map((mode) => (
+              <option key={mode} value={mode}>
+                {mode}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="settings-row">
+          <div className="settings-label-col">
+            <div className="settings-label">Follow-up mode</div>
+            <div className="settings-desc">How queued follow-up messages are delivered after Pi finishes</div>
+          </div>
+          <select
+            className="modal-input settings-select"
+            value={state.followUpMode ?? "one-at-a-time"}
+            onChange={(event) => post({ type: "setFollowUpMode", mode: event.target.value as QueueMode } satisfies ChatToHostMessage)}
+          >
+            {queueModes.map((mode) => (
+              <option key={mode} value={mode}>
+                {mode}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="settings-section-title">Pi settings files</div>
+        <div className="settings-buttons">
+          <button className="button button-secondary" onClick={() => post({ type: "openSettingsFile", target: "user" } satisfies ChatToHostMessage)}>
+            Open Pi user settings
+          </button>
+          <button className="button button-secondary" onClick={() => post({ type: "openSettingsFile", target: "project" } satisfies ChatToHostMessage)}>
+            Open project settings
+          </button>
+          <button className="button button-secondary" onClick={() => post({ type: "openSettingsFile", target: "vscode" } satisfies ChatToHostMessage)}>
+            Open VS Code settings
+          </button>
+        </div>
+        <div className="settings-hint">Editing these JSON files takes effect after /reload or restarting the session.</div>
+      </div>
+      <div className="modal-actions dialog-actions">
+        <button className="button" onClick={onClose}>
+          Close
+        </button>
       </div>
     </ModalShell>
   );
@@ -1155,6 +1309,9 @@ export function App() {
       case "help":
       case "hotkeys":
         setModal({ kind: "help" });
+        return true;
+      case "settings":
+        setModal({ kind: "settings" });
         return true;
       default:
         return false;
@@ -1820,6 +1977,7 @@ export function App() {
         />
       ) : null}
       {modal?.kind === "sessionInfo" ? <SessionInfoModal state={state} onClose={() => setModal(undefined)} /> : null}
+      {modal?.kind === "settings" ? <SettingsModal state={state} onClose={() => setModal(undefined)} /> : null}
       {modal?.kind === "help" ? <HelpModal onClose={() => setModal(undefined)} /> : null}
       {treeModal ? <SessionTreeModal tree={treeModal.tree} leafId={treeModal.leafId} onClose={() => setTreeModal(undefined)} /> : null}
       {activeDialog ? (

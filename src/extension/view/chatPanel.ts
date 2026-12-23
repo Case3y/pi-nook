@@ -1,3 +1,5 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import type { Logger } from "../logger";
 import { findFileCompletions } from "../pi/fileCompletions";
@@ -128,6 +130,21 @@ export class ChatPanelManager implements vscode.Disposable {
     this.changeEmitter.dispose();
   }
 
+  private async openSettingsFile(session: Session, target: "user" | "project" | "vscode"): Promise<void> {
+    if (target === "vscode") {
+      await vscode.commands.executeCommand("workbench.action.openSettings", "@ext:XiayongLi.pi-nook");
+      return;
+    }
+    const paths = session.getSettingsPaths();
+    const filePath = target === "user" ? paths.user : paths.project;
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    if (!fs.existsSync(filePath)) {
+      fs.writeFileSync(filePath, "{}\n", "utf8");
+    }
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+    await vscode.window.showTextDocument(doc, { preview: false });
+  }
+
   private async resolveProvider(
     session: Session,
     requested?: string,
@@ -188,6 +205,21 @@ export class ChatPanelManager implements vscode.Disposable {
           break;
         case "setThinkingLevel":
           await session.setThinkingLevel(message.level);
+          break;
+        case "setAutoCompaction":
+          await session.setAutoCompaction(message.enabled);
+          break;
+        case "setAutoRetry":
+          await session.setAutoRetry(message.enabled);
+          break;
+        case "setSteeringMode":
+          await session.setSteeringMode(message.mode);
+          break;
+        case "setFollowUpMode":
+          await session.setFollowUpMode(message.mode);
+          break;
+        case "openSettingsFile":
+          await this.openSettingsFile(session, message.target);
           break;
         case "requestForkOptions": {
           const messages = await session.getForkMessages();
