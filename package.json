@@ -3,7 +3,7 @@
   "displayName": "Pi Nook",
   "description": "Pi Nook — use Pi (the coding agent) inside VS Code, locally or on remote servers and containers, with a native chat UI.",
   "version": "0.0.1",
-  "publisher": "pi",
+  "publisher": "XiayongLi",
   "license": "MIT",
   "repository": {
     "type": "git",
