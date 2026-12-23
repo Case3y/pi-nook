@@ -2,7 +2,7 @@
   "name": "pi-nook",
   "displayName": "Pi Nook",
   "description": "Pi Nook — use Pi (the coding agent) inside VS Code, locally or on remote servers and containers, with a native chat UI.",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "publisher": "XiayongLi",
   "license": "MIT",
   "repository": {
@@ -37,9 +37,7 @@
   "activationEvents": [
     "onView:piNook.sessionsView",
     "onCommand:piNook.newSession",
-    "onCommand:piNook.openInTerminal",
-    "onCommand:piNook.installPi",
-    "onCommand:piNook.refreshSessions"
+    "onCommand:piNook.installPi"
   ],
   "contributes": {
     "viewsContainers": {
@@ -67,39 +65,10 @@
         "icon": "$(add)"
       },
       {
-        "command": "piNook.openInTerminal",
-        "title": "Pi Nook: Open in Terminal",
-        "icon": "$(terminal)"
-      },
-      {
         "command": "piNook.installPi",
         "title": "Pi Nook: Install Pi in This Environment"
-      },
-      {
-        "command": "piNook.refreshSessions",
-        "title": "Pi Nook: Refresh",
-        "icon": "$(refresh)"
       }
     ],
-    "menus": {
-      "view/title": [
-        {
-          "command": "piNook.newSession",
-          "when": "view == piNook.sessionsView",
-          "group": "navigation@1"
-        },
-        {
-          "command": "piNook.openInTerminal",
-          "when": "view == piNook.sessionsView",
-          "group": "navigation@2"
-        },
-        {
-          "command": "piNook.refreshSessions",
-          "when": "view == piNook.sessionsView",
-          "group": "navigation@3"
-        }
-      ]
-    },
     "configuration": {
       "title": "Pi Nook",
       "properties": {

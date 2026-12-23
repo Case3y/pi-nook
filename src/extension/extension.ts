@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import * as config from "./config";
 import { Logger } from "./logger";
 import { SessionManager } from "./sessions/sessionManager";
-import { installPi, openPiTerminal } from "./terminal";
+import { installPi } from "./terminal";
 import { DiffContentProvider } from "./ui/diff";
 import { createUiHost } from "./ui/uiHost";
 import { UiRouter } from "./ui/uiRouter";
@@ -102,14 +102,8 @@ export function activate(context: vscode.ExtensionContext): void {
       const session = await manager.createSession({ cwd });
       panels.open(session);
     }),
-    vscode.commands.registerCommand("piNook.openInTerminal", () => {
-      openPiTerminal();
-    }),
     vscode.commands.registerCommand("piNook.installPi", () => {
       installPi();
-    }),
-    vscode.commands.registerCommand("piNook.refreshSessions", async () => {
-      await manager.probePi(true);
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("piNook.piPath") || event.affectsConfiguration("piVscode.piPath")) {

@@ -323,7 +323,6 @@ export type ChatToHostMessage =
   | { type: "showLogs" }
   | { type: "dialogResponse"; id: string; value?: string; confirmed?: boolean; cancelled?: boolean }
   | { type: "completeFiles"; requestId: number; query: string; start: number }
-  | { type: "openInTerminal" }
   | { type: "installPi" }
   | { type: "openLink"; url: string }
   | { type: "retry" };
@@ -375,6 +374,5 @@ export type SessionsToHostMessage =
   | { type: "resumeSession"; path: string }
   | { type: "deleteSession"; path: string }
   | { type: "refreshHistory"; scope: HistoryScope }
-  | { type: "openInTerminal" }
   | { type: "installPi" }
   | { type: "refresh" };

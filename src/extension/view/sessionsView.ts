@@ -4,7 +4,6 @@ import * as config from "../config";
 import type { Logger } from "../logger";
 import { deleteSessionFile, listAllSessionFiles, listSessionFiles, readSessionSummary } from "../pi/sessionStore";
 import type { SessionManager } from "../sessions/sessionManager";
-import { openPiTerminal } from "../terminal";
 import type { HistoryScope, HistorySession, HostToSessionsMessage, SessionsToHostMessage } from "../../shared/protocol";
 import type { ChatPanelManager } from "./chatPanel";
 import { buildWebviewHtml } from "./webviewHtml";
@@ -215,9 +214,6 @@ export class SessionsViewProvider implements vscode.WebviewViewProvider, vscode.
         case "refreshHistory":
           this.historyScope = message.scope;
           await this.refreshHistory();
-          break;
-        case "openInTerminal":
-          openPiTerminal();
           break;
         case "installPi":
           await vscode.commands.executeCommand("piNook.installPi");

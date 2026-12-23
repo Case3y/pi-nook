@@ -1,16 +1,5 @@
 import * as vscode from "vscode";
-import * as config from "./config";
 import { PI_PACKAGE } from "./pi/locator";
-
-/** Open the real Pi TUI in an integrated terminal (runs on the remote in remote windows). */
-export function openPiTerminal(cwd?: string): void {
-  const terminal = vscode.window.createTerminal({
-    name: "Pi",
-    cwd: cwd ?? config.defaultCwd(),
-  });
-  terminal.show();
-  terminal.sendText("pi", true);
-}
 
 /** Install Pi into the current environment (the remote server/container when connected). */
 export function installPi(): void {

@@ -1,8 +1,13 @@
 # Changelog
 
-## 0.0.1
+## 0.1.0
 
-Initial release of Pi Nook.
+Pi Nook 0.1.0.
+
+- Slash commands: /model, /thinking, /compact [instructions], /name, /fork, /clone, /export, /tree, /session, /copy, /login, /logout, /trust, /reload, /settings, /mcp, /help, /hotkeys with source badges and argument hints.
+- /settings modal: model, thinking, auto compaction, auto retry, steering mode, follow-up mode, and entry points for Pi user/project settings and VS Code settings.
+- /mcp manager: server status, tools, exposure, enable/disable, project overrides, OAuth sign-in/sign-out, reconnect, and config file entry points.
+- Branded PNG logos for Marketplace and chat tab; removed redundant Open in Terminal, New Session and Refresh toolbar buttons; improved header menu contrast.
 
 ### Core
 - Chat panel in an editor tab per session (multi-session, multi-tab) driven by `pi --mode rpc`; sidebar with active sessions and persisted history.

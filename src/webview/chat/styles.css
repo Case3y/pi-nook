@@ -2060,3 +2060,13 @@ button {
 .toast {
   user-select: text;
 }
+
+.more-button {
+  opacity: 1;
+  color: var(--vscode-foreground, inherit);
+}
+
+.more-button:hover {
+  opacity: 1;
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.25));
+}

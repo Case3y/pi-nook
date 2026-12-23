@@ -120,15 +120,13 @@ interface ToastState {
 
 /* --------------------------------- icons --------------------------------- */
 
-const Icon = ({ path, size = 16 }: { path: string; size?: number }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+const Icon = ({ path, size = 16, strokeWidth = 1.8 }: { path: string; size?: number; strokeWidth?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round">
     <path d={path} />
   </svg>
 );
 
 const ICONS = {
-  plus: "M12 5v14M5 12h14",
-  terminal: "M4 17l6-5-6-5M12 19h8",
   stop: "M7 7h10v10H7z",
   send: "M12 19V5M6 11l6-6 6 6",
   close: "M6 6l12 12M18 6L6 18",
@@ -1654,7 +1652,7 @@ export function App() {
         }
         const piCommand = (state?.commands ?? []).some((command) => command.name === rawName);
         if (!piCommand && KNOWN_TUI_COMMANDS.includes(lowerName)) {
-          showToast("warning", `/${rawName} is only available in the Pi terminal UI. Use Open in Terminal.`);
+          showToast("warning", `/${rawName} is only available in the Pi terminal UI. Run pi in a terminal instead.`);
           return;
         }
       }
@@ -1830,15 +1828,9 @@ export function App() {
           <span className="header-title-text">{state?.title ?? "Pi Nook"}</span>
         </div>
         <div className="header-controls">
-          <button className="icon-button" title="New session" onClick={() => post({ type: "newSession" } satisfies ChatToHostMessage)}>
-            <Icon path={ICONS.plus} />
-          </button>
-          <button className="icon-button" title="Open Pi in terminal" onClick={() => post({ type: "openInTerminal" } satisfies ChatToHostMessage)}>
-            <Icon path={ICONS.terminal} />
-          </button>
           <div className="menu-wrap">
-            <button className="icon-button" title="More actions" onClick={() => setMenuOpen((open) => !open)}>
-              <Icon path={ICONS.more} />
+            <button className="icon-button more-button" title="More actions" onClick={() => setMenuOpen((open) => !open)}>
+              <Icon path={ICONS.more} strokeWidth={2.6} />
             </button>
             {menuOpen ? (
               <>
@@ -1984,9 +1976,6 @@ export function App() {
               <button className="button" onClick={() => post({ type: "installPi" } satisfies ChatToHostMessage)}>
                 Install Pi
               </button>
-              <button className="button button-secondary" onClick={() => post({ type: "openInTerminal" } satisfies ChatToHostMessage)}>
-                Open Terminal
-              </button>
               <button className="button button-secondary" onClick={() => post({ type: "showLogs" } satisfies ChatToHostMessage)}>
                 Show Logs
               </button>
@@ -2013,9 +2002,6 @@ export function App() {
               <button className="button" onClick={() => post({ type: "trustWorkspace" } satisfies ChatToHostMessage)}>
                 Trust Workspace
               </button>
-              <button className="button button-secondary" onClick={() => post({ type: "openInTerminal" } satisfies ChatToHostMessage)}>
-                Open Terminal
-              </button>
             </div>
           </div>
         ) : null}
@@ -2030,9 +2016,6 @@ export function App() {
                 onClick={() => post({ type: "login", provider: state?.model?.provider } satisfies ChatToHostMessage)}
               >
                 Login
-              </button>
-              <button className="button button-secondary" onClick={() => post({ type: "openInTerminal" } satisfies ChatToHostMessage)}>
-                Open Terminal
               </button>
             </div>
           </div>

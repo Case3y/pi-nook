@@ -8,7 +8,7 @@ See `PLAN.md` in the repository for the full design notes.
 
 ## Features
 
-- **Pi** sidebar: active sessions, persisted **History**, new session, open terminal, and install guidance when Pi is missing.
+- **Pi** sidebar: active sessions, persisted **History**, new session, and install guidance when Pi is missing.
 - **Editor tabs**: one chat tab per session; open as many as you like, split them, close a tab without ending the session and reopen it from the sidebar.
 - **Session restore**: History reads Pi's own session directory (same files as `pi --resume`) with a **Workspace / All** scope switch. Click an entry to resume it with `--session <file>` in its original working directory (falls back to `--fork` into the current workspace if that directory is gone). Delete history entries; previously open tabs are restored automatically after a window reload.
 - **Streaming replies**, collapsible thinking, tool call cards (live output / result / error / duration) with collapsible large outputs.
@@ -23,7 +23,8 @@ See `PLAN.md` in the repository for the full design notes.
 - Multi-root workspaces: choose the workspace folder when creating a session.
 - Markdown tables and task lists; long conversations render progressively (last 60 messages by default, load earlier on demand).
 - **Pi extension UI bridge**: `select` / `confirm` / `input` / `editor` (multi-line, Ctrl/Cmd+Enter to submit) / `notify` are rendered as dialogs and toasts inside the chat webview, falling back to native VS Code dialogs when no chat tab is open; `setStatus` / `setWidget` / `setTitle` / `set_editor_text` update the UI; pending dialogs are cancelled when the panel closes and Pi's `timeout` is honored.
-- **Open in Terminal**: runs the real `pi` TUI in an integrated terminal (for TUI-only features and login flows).
+- **Slash commands**: `/model`, `/thinking`, `/compact [instructions]`, `/name`, `/fork`, `/clone`, `/export [path]`, `/tree`, `/session`, `/copy`, `/login`, `/logout`, `/trust`, `/reload`, `/settings`, `/mcp`, `/help`, `/hotkeys` plus Pi extension, prompt and skill commands, with source badges and argument hints.
+- **Settings and MCP managers**: `/settings` edits session RPC settings and opens Pi/VS Code config files; `/mcp` manages MCP servers, tools, exposure, sign-in and reconnects.
 
 ## Usage
 
@@ -33,7 +34,7 @@ See `PLAN.md` in the repository for the full design notes.
    ```
    You can also click **Install Pi** in the Pi sidebar; it runs the install command in a terminal connected to the current window.
 2. Open the **Pi** sidebar in VS Code and click **New Session**.
-3. Type in the chat tab. Type `@` to complete files and directories in the workspace; the `⋯` menu offers Fork / Clone / Rename / Compact / Export HTML / Session tree. The first time you use a provider you need to log in: click the terminal icon in the chat header (or run `Pi: Open in Terminal`) and execute `pi auth login <provider>` (add `--no-browser` on remote environments for the device-code flow), then click **Retry** on the error banner or reopen the session.
+3. Type in the chat tab. Type `@` to complete files and directories in the workspace; the `⋯` menu offers Fork / Clone / Rename / Compact / Export HTML / Session tree. The first time you use a provider you need to log in: click the **Login** button on the authentication banner (or use `Login in terminal…` in the `⋯` menu), then run `pi auth login <provider>` in the integrated terminal (add `--no-browser` on remote environments for the device-code flow), and click **Retry** or reopen the session.
 
 ## Settings
 
@@ -119,6 +120,6 @@ src/
     ui/uiHost.ts            # native fallback for extension UI dialogs (when no panel is open)
     ui/uiRouter.ts          # extension UI routing: webview first / native fallback / timeouts (no vscode dependency)
     ui/diff.ts              # pi-nook-diff virtual documents + vscode.diff
-    terminal.ts             # open terminal / install Pi
+    terminal.ts             # install Pi / login and logout terminal helpers
   webview/chat|sessions/    # React UI
 ```

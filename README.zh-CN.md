@@ -8,7 +8,7 @@ Pi Nook 让你在 VS Code 里使用 [Pi](https://pi.dev) 编程代理：原生�
 
 ## 功能
 
-- 侧边栏 **Pi**：活跃会话列表、**History（已落盘会话历史）**、新建会话、打开终端、Pi 未安装时的安装引导。
+- 侧边栏 **Pi**：活跃会话列表、**History（已落盘会话历史）**、新建会话、Pi 未安装时的安装引导。
 - 编辑器 Tab：每个会话一个聊天标签页，可多开、分屏；关闭 Tab 不结束会话，可从侧边栏重新打开。
 - **会话恢复**：History 直接读取 Pi 的会话目录（与 `pi --resume` 同源），支持 **Workspace / All** 切换（跨工作区历史）；点击以 `--session <file>` 在原工作目录恢复；原目录不存在时自动 `--fork` 到当前工作区；支持删除历史会话；窗口重载后自动恢复上次打开的 Tab。
 - 流式回复、可折叠 thinking、工具调用卡片（实时输出 / 结果 / 错误 / 耗时），大输出可折叠展开。
@@ -23,7 +23,8 @@ Pi Nook 让你在 VS Code 里使用 [Pi](https://pi.dev) 编程代理：原生�
 - 多根工作区：新建会话时可选择工作区目录。
 - Markdown 表格与任务列表；长对话渐进渲染（默认显示最后 60 条）。
 - Pi 扩展 UI 桥：`select` / `confirm` / `input` / `editor`（多行编辑器，Ctrl/Cmd+Enter 提交）/ `notify` → 在聊天 webview 内弹窗与 toast；面板未打开时回退到 VS Code 原生对话框；`setStatus` / `setWidget` / `setTitle` / `set_editor_text` → 界面状态；面板关闭时挂起的对话框自动取消，支持 Pi 的 `timeout`。
-- **Open in Terminal**：在集成终端运行真实 `pi` TUI（覆盖 TUI 独占能力与登录流程）。
+- **斜杠命令**：`/model`、`/thinking`、`/compact [instructions]`、`/name`、`/fork`、`/clone`、`/export [path]`、`/tree`、`/session`、`/copy`、`/login`、`/logout`、`/trust`、`/reload`、`/settings`、`/mcp`、`/help`、`/hotkeys`，以及 Pi 扩展、prompt、skill 命令，显示来源标签与参数提示。
+- **设置与 MCP 管理**：`/settings` 修改会话 RPC 设置并打开 Pi / VS Code 配置文件；`/mcp` 管理 MCP 服务器、工具、exposure、登录与重连。
 
 ## 使用
 
@@ -33,7 +34,7 @@ Pi Nook 让你在 VS Code 里使用 [Pi](https://pi.dev) 编程代理：原生�
    ```
    也可以在扩展侧边栏点击 **Install Pi**，它会在当前窗口连接的终端里执行安装。
 2. 打开 VS Code 的 **Pi** 侧边栏，点击 **New Session**。
-3. 在聊天 Tab 输入消息即可。输入 `@` 可按文件名/路径补全当前工作区文件与目录；右上角 `⋯` 可 Fork / Clone / Rename / Compact / Export HTML / Session tree。首次使用某个 provider 需要先登录：点击聊天右上角的终端图标（或运行 `Pi: Open in Terminal`），在终端里执行 `pi auth login <provider>`（远端环境加 `--no-browser` 使用设备码），完成后在聊天错误横幅点 **Retry** 或重开会话。
+3. 在聊天 Tab 输入消息即可。输入 `@` 可按文件名/路径补全当前工作区文件与目录；右上角 `⋯` 可 Fork / Clone / Rename / Compact / Export HTML / Session tree。首次使用某个 provider 需要先登录：点击认证横幅里的 **Login**（或 `⋯` 菜单里的 `Login in terminal…`），再在集成终端执行 `pi auth login <provider>`（远端环境加 `--no-browser` 使用设备码），完成后在聊天错误横幅点 **Retry** 或重开会话。
 
 ## 设置
 
@@ -119,6 +120,6 @@ src/
     ui/uiHost.ts            # 扩展 UI 弹窗原生回退（无面板时）
     ui/uiRouter.ts          # 扩展 UI 路由：webview 优先 / 原生回退 / 超时与取消（无 vscode 依赖）
     ui/diff.ts              # pi-nook-diff 虚拟文档 + vscode.diff
-    terminal.ts             # 打开终端 / 安装 Pi
+    terminal.ts             # 安装 Pi / 登录和登出终端辅助
   webview/chat|sessions/    # React 界面
 ```

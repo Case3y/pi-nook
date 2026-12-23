@@ -6,7 +6,7 @@ import { findFileCompletions } from "../pi/fileCompletions";
 import { isOAuthLikely, readEffectiveMcpEntry, updateMcpServerConfig } from "../pi/mcpConfig";
 import type { Session } from "../pi/session";
 import type { SessionManager } from "../sessions/sessionManager";
-import { openLoginTerminal, openLogoutTerminal, openPiTerminal } from "../terminal";
+import { openLoginTerminal, openLogoutTerminal } from "../terminal";
 import { openToolDiff, type DiffContentProvider } from "../ui/diff";
 import type { UiRouter } from "../ui/uiRouter";
 import type { ChatToHostMessage, HostToChatMessage, McpExposure, McpServerInfo, McpStatus } from "../../shared/protocol";
@@ -423,9 +423,6 @@ export class ChatPanelManager implements vscode.Disposable {
           break;
         case "showLogs":
           this.logger.show();
-          break;
-        case "openInTerminal":
-          openPiTerminal(session.cwd);
           break;
         case "installPi":
           await vscode.commands.executeCommand("piNook.installPi");

@@ -17,7 +17,6 @@ const Icon = ({ path, size = 16 }: { path: string; size?: number }) => (
 
 const ICONS = {
   plus: "M12 5v14M5 12h14",
-  terminal: "M4 17l6-5-6-5M12 19h8",
   refresh: "M20 11a8 8 0 10-2.3 5.7M20 5v6h-6",
   close: "M6 6l12 12M18 6L6 18",
   trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
@@ -83,9 +82,6 @@ export function App() {
         <div className="toolbar-icons">
           <button className="icon-button" title="Refresh" onClick={() => post({ type: "refresh" } satisfies SessionsToHostMessage)}>
             <Icon path={ICONS.refresh} size={15} />
-          </button>
-          <button className="icon-button" title="Open Pi in terminal" onClick={() => post({ type: "openInTerminal" } satisfies SessionsToHostMessage)}>
-            <Icon path={ICONS.terminal} size={15} />
           </button>
         </div>
       </div>
