@@ -192,6 +192,33 @@ export interface SessionTreeRow {
 
 export type QueueMode = "all" | "one-at-a-time";
 
+export type McpExposure = "codemode" | "deferred" | "direct" | "hidden";
+
+export interface McpServerInfo {
+  name: string;
+  scope: string;
+  source: string;
+  override?: string;
+  enabled: boolean;
+  exposure: McpExposure;
+  transport: string;
+  authProvider?: string;
+  state: string;
+  tools: string[];
+  toolExposure?: Record<string, McpExposure>;
+  resources?: boolean;
+  error?: string;
+  oauthLikely?: boolean;
+}
+
+export interface McpStatus {
+  servers: McpServerInfo[];
+  errors: string[];
+  note?: string;
+  projectTrusted?: boolean;
+  error?: string;
+}
+
 export interface SessionState {
   sessionKey: string;
   title: string;
@@ -254,7 +281,8 @@ export type HostToChatMessage =
   | { type: "fileCompletions"; requestId: number; query: string; start: number; items: string[] }
   | { type: "dialog"; request: UiDialogRequest }
   | { type: "dialogClose"; id: string }
-  | { type: "sessionTree"; tree: SessionTreeRow[]; leafId?: string };
+  | { type: "sessionTree"; tree: SessionTreeRow[]; leafId?: string }
+  | { type: "mcpStatus"; status: McpStatus };
 
 export type ChatToHostMessage =
   | { type: "ready" }
@@ -281,6 +309,17 @@ export type ChatToHostMessage =
   | { type: "setSteeringMode"; mode: QueueMode }
   | { type: "setFollowUpMode"; mode: QueueMode }
   | { type: "openSettingsFile"; target: "user" | "project" | "vscode" }
+  | { type: "requestMcp" }
+  | { type: "mcpAction"; server?: string; action: "login" | "logout" | "reconnect" }
+  | {
+      type: "mcpSetEnabled";
+      server: string;
+      targetPath: string;
+      enabled: boolean;
+      inProject?: boolean;
+    }
+  | { type: "mcpSetExposure"; server: string; targetPath: string; exposure: McpExposure }
+  | { type: "openMcpFile"; target: "user" | "project" }
   | { type: "showLogs" }
   | { type: "dialogResponse"; id: string; value?: string; confirmed?: boolean; cancelled?: boolean }
   | { type: "completeFiles"; requestId: number; query: string; start: number }

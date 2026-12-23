@@ -5,6 +5,9 @@ import type {
   ChatToHostMessage,
   ForkMessageOption,
   HostToChatMessage,
+  McpExposure,
+  McpServerInfo,
+  McpStatus,
   QueueMode,
   SessionState,
   SessionTreeRow,
@@ -37,12 +40,13 @@ const BUILTIN_COMMANDS: UiCommand[] = [
   { name: "trust", description: "Trust this workspace for Pi project resources", source: "builtin" },
   { name: "reload", description: "Restart Pi and reload commands and models", source: "builtin" },
   { name: "settings", description: "Session settings and Pi config files", source: "builtin" },
+  { name: "mcp", description: "Manage MCP servers", source: "builtin", argumentHint: "[login|logout|reconnect] [server]" },
   { name: "help", description: "Show keyboard shortcuts and commands", source: "builtin" },
   { name: "hotkeys", description: "Show keyboard shortcuts", source: "builtin" },
 ];
 
 const COMMAND_ALIASES: Record<string, string> = { rename: "name" };
-const KNOWN_TUI_COMMANDS = ["resume", "import", "scoped-models", "llama", "mcp", "share", "bug", "changelog", "quit"];
+const KNOWN_TUI_COMMANDS = ["resume", "import", "scoped-models", "llama", "share", "bug", "changelog", "quit"];
 
 function sourceLabel(source: string | undefined): string {
   switch (source) {
@@ -369,13 +373,24 @@ type ModalState =
   | { kind: "thinking" }
   | { kind: "sessionInfo" }
   | { kind: "settings" }
+  | { kind: "mcp" }
   | { kind: "help" }
   | undefined;
 
-function ModalShell({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
+function ModalShell({
+  title,
+  children,
+  onClose,
+  wide,
+}: {
+  title: string;
+  children: React.ReactNode;
+  onClose: () => void;
+  wide?: boolean;
+}) {
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(event) => event.stopPropagation()}>
+      <div className={`modal ${wide ? "modal-wide" : ""}`} onClick={(event) => event.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-title">{title}</div>
           <button className="icon-button" title="Close" onClick={onClose}>
@@ -585,6 +600,277 @@ function HelpModal({ onClose }: { onClose: () => void }) {
             </div>
           ))}
         </div>
+      </div>
+    </ModalShell>
+  );
+}
+
+const MCP_EXPOSURE_OPTIONS: { value: McpExposure; description: string }[] = [
+  { value: "codemode", description: "Callable from codemode scripts only (default)" },
+  { value: "deferred", description: "Not declared; loaded on demand by tool_search" },
+  { value: "direct", description: "Declared to the model immediately" },
+  { value: "hidden", description: "Unreachable by the model" },
+];
+
+function mcpStateRank(state: string): number {
+  switch (state) {
+    case "needs-auth":
+      return 0;
+    case "failed":
+      return 1;
+    case "disconnected":
+      return 2;
+    case "connecting":
+      return 3;
+    case "connected":
+      return 4;
+    case "disabled":
+      return 5;
+    default:
+      return 6;
+  }
+}
+
+function mcpScopeLabel(server: McpServerInfo): string {
+  if (server.override) return "global, project override";
+  if (server.scope === "global") return "global";
+  if (server.scope === "project") return "project";
+  return server.scope || "config";
+}
+
+function McpModal({
+  status,
+  loading,
+  onClose,
+  onRefresh,
+  onAction,
+}: {
+  status: McpStatus | undefined;
+  loading: boolean;
+  onClose: () => void;
+  onRefresh: () => void;
+  onAction: (message: ChatToHostMessage) => void;
+}) {
+  const [selectedName, setSelectedName] = React.useState<string | undefined>(undefined);
+  const servers = status?.servers ?? [];
+  const sorted = React.useMemo(
+    () => [...servers].sort((a, b) => mcpStateRank(a.state) - mcpStateRank(b.state) || a.name.localeCompare(b.name)),
+    [servers],
+  );
+  const selected = selectedName ? servers.find((server) => server.name === selectedName) : undefined;
+  const isExtension = selected?.scope === "extension";
+  const targetPath = selected ? selected.override ?? selected.source : "";
+  const canProjectOverride =
+    selected !== undefined && selected.scope === "global" && !selected.override && Boolean(status?.projectTrusted);
+
+  const setEnabled = (enabled: boolean, inProject = false) => {
+    if (!selected) return;
+    onAction({ type: "mcpSetEnabled", server: selected.name, targetPath, enabled, inProject });
+  };
+
+  return (
+    <ModalShell title="MCP servers" wide onClose={onClose}>
+      <div className="settings-body mcp-body">
+        {status?.error ? <div className="mcp-error">{status.error}</div> : null}
+        {status?.note ? <div className="settings-hint">{status.note}</div> : null}
+        {status?.errors && status.errors.length > 0 ? (
+          <div className="mcp-error">
+            {status.errors.map((error, index) => (
+              <div key={index}>{error}</div>
+            ))}
+          </div>
+        ) : null}
+
+        {!selected ? (
+          <>
+            {loading ? <div className="settings-hint">Loading MCP servers…</div> : null}
+            {servers.length === 0 && !loading && !status?.error ? (
+              <div className="modal-hint">
+                No MCP servers configured. Add them to ~/.pi/agent/mcp.json or .pi/mcp.json, then refresh.
+              </div>
+            ) : null}
+            <div className="mcp-list">
+              {sorted.map((server) => (
+                <button key={server.name} className="mcp-server-row" onClick={() => setSelectedName(server.name)}>
+                  <span className="mcp-server-main">
+                    <span className="mcp-server-name">{server.name}</span>
+                    <span className="mcp-server-summary">{server.transport}</span>
+                  </span>
+                  <span className="mcp-badges">
+                    <span className={`mcp-badge mcp-state-${server.state}`}>{server.state}</span>
+                    <span className="mcp-badge">{server.exposure}</span>
+                    <span className="mcp-badge">{mcpScopeLabel(server)}</span>
+                    <span className="mcp-tool-count">{server.tools.length} tools</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="mcp-detail-header">
+              <button className="button button-secondary" onClick={() => setSelectedName(undefined)}>
+                ← Back
+              </button>
+              <span className="mcp-server-name">{selected.name}</span>
+              <span className={`mcp-badge mcp-state-${selected.state}`}>{selected.state}</span>
+              {loading ? <span className="settings-hint">Working…</span> : null}
+            </div>
+
+            <div className="mcp-meta">
+              <div className="mcp-meta-row">
+                <span className="mcp-meta-label">Transport</span>
+                <span className="mcp-meta-value">{selected.transport}</span>
+              </div>
+              <div className="mcp-meta-row">
+                <span className="mcp-meta-label">Source</span>
+                <span className="mcp-meta-value">{mcpScopeLabel(selected)}</span>
+              </div>
+              <div className="mcp-meta-row">
+                <span className="mcp-meta-label">Exposure</span>
+                <span className="mcp-meta-value">{selected.exposure}</span>
+              </div>
+              {selected.authProvider ? (
+                <div className="mcp-meta-row">
+                  <span className="mcp-meta-label">Auth provider</span>
+                  <span className="mcp-meta-value">{selected.authProvider}</span>
+                </div>
+              ) : null}
+              {selected.override ? (
+                <div className="mcp-meta-row">
+                  <span className="mcp-meta-label">Project override</span>
+                  <span className="mcp-meta-value">{selected.override}</span>
+                </div>
+              ) : null}
+            </div>
+
+            {selected.error ? <pre className="mcp-error">{selected.error}</pre> : null}
+
+            {isExtension ? (
+              <div className="settings-hint">
+                This server is registered by an extension. Remove the extension or override it in mcp.json to change it.
+              </div>
+            ) : (
+              <div className="settings-buttons">
+                {!selected.enabled ? (
+                  <>
+                    <button className="button" onClick={() => setEnabled(true)}>
+                      Enable
+                    </button>
+                    {canProjectOverride ? (
+                      <button className="button button-secondary" onClick={() => setEnabled(true, true)}>
+                        Enable in this project
+                      </button>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    {selected.state === "needs-auth" ? (
+                      <button
+                        className="button"
+                        onClick={() => onAction({ type: "mcpAction", server: selected.name, action: "login" })}
+                      >
+                        Sign in
+                      </button>
+                    ) : null}
+                    {["failed", "disconnected", "connected", "needs-auth"].includes(selected.state) ? (
+                      <button
+                        className="button button-secondary"
+                        onClick={() => onAction({ type: "mcpAction", server: selected.name, action: "reconnect" })}
+                      >
+                        Reconnect
+                      </button>
+                    ) : null}
+                    {selected.state === "connected" && selected.oauthLikely ? (
+                      <button
+                        className="button button-secondary"
+                        onClick={() => onAction({ type: "mcpAction", server: selected.name, action: "logout" })}
+                      >
+                        Sign out
+                      </button>
+                    ) : null}
+                    <button className="button button-secondary" onClick={() => setEnabled(false)}>
+                      Disable
+                    </button>
+                    {canProjectOverride ? (
+                      <button className="button button-secondary" onClick={() => setEnabled(false, true)}>
+                        Disable in this project
+                      </button>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            )}
+
+            {!isExtension ? (
+              <>
+                <div className="settings-row">
+                  <div className="settings-label-col">
+                    <div className="settings-label">Exposure</div>
+                    <div className="settings-desc">How this server's tools reach the model</div>
+                  </div>
+                  <select
+                    className="modal-input settings-select"
+                    value={selected.exposure}
+                    onChange={(event) =>
+                      onAction({
+                        type: "mcpSetExposure",
+                        server: selected.name,
+                        targetPath,
+                        exposure: event.target.value as McpExposure,
+                      })
+                    }
+                  >
+                    {MCP_EXPOSURE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.value}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="settings-hint">
+                  {MCP_EXPOSURE_OPTIONS.find((option) => option.value === selected.exposure)?.description ?? ""}
+                </div>
+              </>
+            ) : null}
+
+            <div className="settings-section-title">Tools ({selected.tools.length})</div>
+            {selected.tools.length === 0 ? (
+              <div className="settings-hint">No tools reported for this server.</div>
+            ) : (
+              <div className="mcp-tool-list">
+                {selected.tools.map((tool) => {
+                  const override = selected.toolExposure?.[tool];
+                  const differs = override && override !== selected.exposure;
+                  return (
+                    <div key={tool} className="mcp-tool-row">
+                      <code>{tool}</code>
+                      {differs ? <span className="mcp-tool-override">{override}</span> : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {selected.resources ? <div className="settings-hint">This server also offers MCP resources.</div> : null}
+          </>
+        )}
+
+        <div className="settings-buttons mcp-footer">
+          <button className="button button-secondary" onClick={() => post({ type: "openMcpFile", target: "user" } satisfies ChatToHostMessage)}>
+            Open user mcp.json
+          </button>
+          <button className="button button-secondary" onClick={() => post({ type: "openMcpFile", target: "project" } satisfies ChatToHostMessage)}>
+            Open project mcp.json
+          </button>
+          <button className="button button-secondary" onClick={onRefresh} disabled={loading}>
+            Refresh
+          </button>
+        </div>
+      </div>
+      <div className="modal-actions dialog-actions">
+        <button className="button" onClick={onClose}>
+          Close
+        </button>
       </div>
     </ModalShell>
   );
@@ -941,6 +1227,8 @@ export function App() {
   const [input, setInput] = React.useState("");
   const [attachments, setAttachments] = React.useState<Attachment[]>([]);
   const [toast, setToast] = React.useState<ToastState | undefined>(undefined);
+  const [mcpStatus, setMcpStatus] = React.useState<McpStatus | undefined>(undefined);
+  const [mcpLoading, setMcpLoading] = React.useState(false);
   const [slashIndex, setSlashIndex] = React.useState(0);
   const [slashDismissed, setSlashDismissed] = React.useState(false);
   const [menuOpen, setMenuOpen] = React.useState(false);
@@ -1014,6 +1302,10 @@ export function App() {
         case "sessionTree":
           setTreeModal({ tree: message.tree, leafId: message.leafId });
           break;
+        case "mcpStatus":
+          setMcpStatus(message.status);
+          setMcpLoading(false);
+          break;
         default:
           break;
       }
@@ -1066,7 +1358,7 @@ export function App() {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => {
       setToast((current) => (current && current.id === id ? undefined : current));
-    }, 4500);
+    }, /https?:\/\//i.test(message) ? 30000 : 4500);
   };
 
   const addImageFiles = (files: File[]) => {
@@ -1313,6 +1605,30 @@ export function App() {
       case "settings":
         setModal({ kind: "settings" });
         return true;
+      case "mcp": {
+        const tokens = args.trim().split(/\s+/).filter(Boolean);
+        const action = tokens[0];
+        if (!action) {
+          setMcpStatus(undefined);
+          setMcpLoading(true);
+          setModal({ kind: "mcp" });
+          post({ type: "requestMcp" } satisfies ChatToHostMessage);
+          return true;
+        }
+        if (action === "login" || action === "logout" || action === "reconnect") {
+          if (tokens.length > 2) {
+            showToast("warning", "Usage: /mcp [login|logout|reconnect] [server]");
+            return true;
+          }
+          setMcpStatus(undefined);
+          setMcpLoading(true);
+          setModal({ kind: "mcp" });
+          post({ type: "mcpAction", action, server: tokens[1] } satisfies ChatToHostMessage);
+          return true;
+        }
+        showToast("warning", "Usage: /mcp [login|logout|reconnect] [server]");
+        return true;
+      }
       default:
         return false;
     }
@@ -1978,6 +2294,21 @@ export function App() {
       ) : null}
       {modal?.kind === "sessionInfo" ? <SessionInfoModal state={state} onClose={() => setModal(undefined)} /> : null}
       {modal?.kind === "settings" ? <SettingsModal state={state} onClose={() => setModal(undefined)} /> : null}
+      {modal?.kind === "mcp" ? (
+        <McpModal
+          status={mcpStatus}
+          loading={mcpLoading}
+          onClose={() => setModal(undefined)}
+          onRefresh={() => {
+            setMcpLoading(true);
+            post({ type: "requestMcp" } satisfies ChatToHostMessage);
+          }}
+          onAction={(message) => {
+            setMcpLoading(true);
+            post(message);
+          }}
+        />
+      ) : null}
       {modal?.kind === "help" ? <HelpModal onClose={() => setModal(undefined)} /> : null}
       {treeModal ? <SessionTreeModal tree={treeModal.tree} leafId={treeModal.leafId} onClose={() => setTreeModal(undefined)} /> : null}
       {activeDialog ? (

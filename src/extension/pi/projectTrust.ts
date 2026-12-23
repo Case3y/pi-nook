@@ -162,3 +162,17 @@ export function saveProjectTrustDecision(options: TrustCheckOptions, decision: b
   fs.mkdirSync(agentDir, { recursive: true });
   fs.writeFileSync(trustPath, JSON.stringify(sorted, null, 2) + "\n", "utf8");
 }
+
+/** Effective project-trust decision for this process (mirrors Pi's runtime resolution). */
+export function isProjectTrusted(options: TrustCheckOptions): boolean {
+  const args = options.args;
+  if (args.includes("--approve") || args.includes("-a")) return true;
+  if (args.includes("--no-approve") || args.includes("-na")) return false;
+
+  const agentDir = resolveAgentDir(options.cwd, args, options.env);
+  const saved = getSavedTrustDecision(agentDir, options.cwd);
+  const resources = findProtectedResources(options.cwd);
+  if (resources.length === 0) return saved ?? true;
+  if (saved !== undefined) return saved;
+  return getDefaultProjectTrust(agentDir) === "always";
+}

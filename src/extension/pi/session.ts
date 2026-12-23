@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ConversationStore } from "../store/conversationStore";
@@ -20,7 +21,7 @@ import type {
 import { computeStatePatch, isEmptyPatch } from "../../shared/patch";
 import type { ExtensionUiRequest, ExtensionUiResponse, PiEvent } from "../../shared/pi-types";
 import { PiRpcClient, RpcError, type RpcLaunch } from "./rpcClient";
-import { getProjectTrustInfo, saveProjectTrustDecision, type TrustInfo } from "./projectTrust";
+import { getProjectTrustInfo, isProjectTrusted, saveProjectTrustDecision, type TrustInfo } from "./projectTrust";
 import { resolveAgentDir } from "./sessionStore";
 import { flattenSessionTree } from "./sessionTree";
 
@@ -139,6 +140,8 @@ export class Session {
   private stats: UiStats | undefined;
   private autoCompactionEnabled: boolean | undefined;
   private autoRetryEnabled: boolean | undefined;
+  private launch: RpcLaunch | undefined;
+  private restartResumeFile: string | undefined;
   private steeringMode: QueueMode | undefined;
   private followUpMode: QueueMode | undefined;
   private statsInFlight = false;
@@ -174,6 +177,7 @@ export class Session {
     try {
       const launch = await this.resolveLaunch();
       if (generation !== this.generation || this.disposed) return;
+      this.launch = launch;
       this.piVersion = launch.version;
       this.versionWarning = versionWarningFor(launch.version);
       this.stderrTail = [];
@@ -182,7 +186,7 @@ export class Session {
       this.client = client;
       this.wireClient(client, generation);
 
-      await client.start(launch, ["--mode", "rpc", ...this.args], this.cwd, this.env());
+      await client.start(launch, ["--mode", "rpc", ...this.buildStartArgs()], this.cwd, this.env());
       if (generation !== this.generation || this.disposed) {
         await client.stop();
         return;
@@ -204,6 +208,8 @@ export class Session {
 
   async restart(): Promise<void> {
     const previous = this.client;
+    const previousSessionFile = this.sessionFile;
+    this.restartResumeFile = previousSessionFile && fs.existsSync(previousSessionFile) ? previousSessionFile : undefined;
     this.client = undefined;
     this.generation++;
     if (previous) {
@@ -211,7 +217,16 @@ export class Session {
     }
     this.store.reset();
     this.partialReset();
-    await this.start();
+    try {
+      await this.start();
+    } finally {
+      this.restartResumeFile = undefined;
+    }
+  }
+
+  private buildStartArgs(): string[] {
+    if (!this.restartResumeFile) return [...this.args];
+    return [...withoutSessionSelectionFlags(this.args), "--session", this.restartResumeFile];
   }
 
   private partialReset(): void {
@@ -746,6 +761,72 @@ export class Session {
     };
   }
 
+  getMcpConfigPaths(): { user: string; project: string; projectTrusted: boolean } {
+    return {
+      user: path.join(resolveAgentDir(this.cwd, this.args, this.env()), "mcp.json"),
+      project: path.join(this.cwd, ".pi", "mcp.json"),
+      projectTrusted: isProjectTrusted({ cwd: this.cwd, args: this.args, env: this.env() }),
+    };
+  }
+
+  /** Only pass global options the MCP CLI accepts (not --session / --mode / session-specific flags). */
+  private cliGlobalArgs(): string[] {
+    const result: string[] = [];
+    for (let i = 0; i < this.args.length; i++) {
+      const arg = this.args[i];
+      if (arg === "--agent-dir") {
+        const value = this.args[i + 1];
+        if (value) {
+          result.push(arg, value);
+          i++;
+        }
+      } else if (arg.startsWith("--agent-dir=")) {
+        result.push(arg);
+      }
+    }
+    return result;
+  }
+
+  /** Run a global Pi CLI command (for example `mcp list --json`) against this session's environment. */
+  async runCli(commandArgs: string[], timeoutMs = 60_000): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    const launch = this.launch;
+    if (!launch) throw new RpcError("Pi launch information is not available yet");
+    return new Promise((resolve) => {
+      let stdout = "";
+      let stderr = "";
+      let done = false;
+      const child = spawn(launch.command, [...launch.args, ...this.cliGlobalArgs(), ...commandArgs], {
+        cwd: this.cwd,
+        env: this.env(),
+        stdio: ["ignore", "pipe", "pipe"],
+        shell: false,
+      });
+      const finish = (code: number | null) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      };
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+        finish(null);
+      }, timeoutMs);
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => (stdout += chunk));
+      child.stderr?.on("data", (chunk: string) => (stderr += chunk));
+      child.on("error", (error) => {
+        stderr += (stderr ? "\n" : "") + error.message;
+        finish(null);
+      });
+      child.on("close", (code) => finish(code));
+    });
+  }
+
   /** `get_state` does not expose autoRetryEnabled; read the same setting Pi loads at startup. */
   private readAutoRetryEnabled(): boolean {
     const readRetryEnabled = (file: string): boolean | undefined => {
@@ -1042,4 +1123,21 @@ export class Session {
     this.pendingChanges = [];
     return result;
   }
+}
+
+function withoutSessionSelectionFlags(args: string[]): string[] {
+  const result: string[] = [];
+  const skipWithValue = new Set(["--session", "--session-id", "--fork"]);
+  const skipFlags = new Set(["--continue", "-c", "--resume", "-r"]);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (skipWithValue.has(arg)) {
+      i++;
+      continue;
+    }
+    if (arg.startsWith("--session=") || arg.startsWith("--session-id=") || arg.startsWith("--fork=")) continue;
+    if (skipFlags.has(arg)) continue;
+    result.push(arg);
+  }
+  return result;
 }

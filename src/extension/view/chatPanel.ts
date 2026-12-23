@@ -3,12 +3,13 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import type { Logger } from "../logger";
 import { findFileCompletions } from "../pi/fileCompletions";
+import { isOAuthLikely, readEffectiveMcpEntry, updateMcpServerConfig } from "../pi/mcpConfig";
 import type { Session } from "../pi/session";
 import type { SessionManager } from "../sessions/sessionManager";
 import { openLoginTerminal, openLogoutTerminal, openPiTerminal } from "../terminal";
 import { openToolDiff, type DiffContentProvider } from "../ui/diff";
 import type { UiRouter } from "../ui/uiRouter";
-import type { ChatToHostMessage, HostToChatMessage } from "../../shared/protocol";
+import type { ChatToHostMessage, HostToChatMessage, McpExposure, McpServerInfo, McpStatus } from "../../shared/protocol";
 import { buildWebviewHtml } from "./webviewHtml";
 
 interface PanelRecord {
@@ -137,12 +138,113 @@ export class ChatPanelManager implements vscode.Disposable {
     }
     const paths = session.getSettingsPaths();
     const filePath = target === "user" ? paths.user : paths.project;
+    await this.openConfigFile(filePath);
+  }
+
+  private async openConfigFile(filePath: string): Promise<void> {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     if (!fs.existsSync(filePath)) {
       fs.writeFileSync(filePath, "{}\n", "utf8");
     }
     const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
     await vscode.window.showTextDocument(doc, { preview: false });
+  }
+
+  private isAllowedMcpPath(session: Session, targetPath: string): boolean {
+    const paths = session.getMcpConfigPaths();
+    const resolved = path.resolve(targetPath);
+    return [paths.user, paths.project].some((candidate) => {
+      const left = path.resolve(candidate);
+      return process.platform === "win32" ? left.toLowerCase() === resolved.toLowerCase() : left === resolved;
+    });
+  }
+
+  private async sendMcpStatus(session: Session, send: (message: HostToChatMessage) => void): Promise<void> {
+    const paths = session.getMcpConfigPaths();
+    try {
+      const result = await session.runCli(["mcp", "list", "--json"], 90_000);
+      const stdout = result.stdout.trim();
+      let parsed: any = undefined;
+      if (stdout.length > 0) {
+        try {
+          parsed = JSON.parse(stdout);
+        } catch {
+          parsed = undefined;
+        }
+      }
+      if (!parsed || typeof parsed !== "object") {
+        const detail = result.stderr.trim() || stdout;
+        send({
+          type: "mcpStatus",
+          status: {
+            servers: [],
+            errors: [],
+            projectTrusted: paths.projectTrusted,
+            error: detail || `pi mcp list failed (exit code ${result.code ?? "null"})`,
+          },
+        });
+        return;
+      }
+      const servers: McpServerInfo[] = (Array.isArray(parsed.servers) ? parsed.servers : [])
+        .filter((item: any) => item && typeof item.name === "string")
+        .map((item: any) => {
+          const exposure: McpExposure =
+            item.exposure === "deferred" || item.exposure === "direct" || item.exposure === "hidden" || item.exposure === "codemode"
+              ? item.exposure
+              : "codemode";
+          const entry = readEffectiveMcpEntry(item.source, item.override, item.name);
+          return {
+            name: item.name,
+            scope: typeof item.scope === "string" ? item.scope : "global",
+            source: typeof item.source === "string" ? item.source : "",
+            override: typeof item.override === "string" ? item.override : undefined,
+            enabled: item.enabled !== false,
+            exposure,
+            transport: typeof item.transport === "string" ? item.transport : "",
+            authProvider: typeof item.authProvider === "string" ? item.authProvider : undefined,
+            state: typeof item.state === "string" ? item.state : "unknown",
+            tools: Array.isArray(item.tools) ? item.tools.map(String) : [],
+            toolExposure: item.toolExposure && typeof item.toolExposure === "object" ? item.toolExposure : undefined,
+            resources: Boolean(item.resources),
+            error: typeof item.error === "string" ? item.error : undefined,
+            oauthLikely: isOAuthLikely(entry),
+          };
+        });
+      const status: McpStatus = {
+        servers,
+        errors: Array.isArray(parsed.errors) ? parsed.errors.map(String) : [],
+        note: typeof parsed.note === "string" ? parsed.note : undefined,
+        projectTrusted: paths.projectTrusted,
+      };
+      send({ type: "mcpStatus", status });
+    } catch (error) {
+      send({
+        type: "mcpStatus",
+        status: {
+          servers: [],
+          errors: [],
+          projectTrusted: paths.projectTrusted,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  private async applyMcpConfigChange(
+    session: Session,
+    send: (message: HostToChatMessage) => void,
+    targetPath: string,
+    server: string,
+    patch: { enabled?: boolean; exposure?: McpExposure },
+    options: { override?: boolean } = {},
+  ): Promise<void> {
+    if (!this.isAllowedMcpPath(session, targetPath)) {
+      throw new Error("This MCP server is registered by an extension and cannot be edited in mcp.json.");
+    }
+    updateMcpServerConfig(targetPath, server, patch, options);
+    send({ type: "toast", level: "info", message: "Reloading Pi to apply MCP configuration…" });
+    await this.manager.restartSession(session.key);
+    await this.sendMcpStatus(session, send);
   }
 
   private async resolveProvider(
@@ -221,6 +323,29 @@ export class ChatPanelManager implements vscode.Disposable {
         case "openSettingsFile":
           await this.openSettingsFile(session, message.target);
           break;
+        case "requestMcp":
+          await this.sendMcpStatus(session, send);
+          break;
+        case "mcpAction": {
+          const command = `/mcp ${message.action}${message.server ? ` ${message.server}` : ""}`;
+          await session.prompt(command);
+          await this.sendMcpStatus(session, send);
+          break;
+        }
+        case "mcpSetEnabled": {
+          const targetPath = message.inProject ? session.getMcpConfigPaths().project : message.targetPath;
+          await this.applyMcpConfigChange(session, send, targetPath, message.server, { enabled: message.enabled }, { override: Boolean(message.inProject) });
+          break;
+        }
+        case "mcpSetExposure": {
+          await this.applyMcpConfigChange(session, send, message.targetPath, message.server, { exposure: message.exposure });
+          break;
+        }
+        case "openMcpFile": {
+          const paths = session.getMcpConfigPaths();
+          await this.openConfigFile(message.target === "user" ? paths.user : paths.project);
+          break;
+        }
         case "requestForkOptions": {
           const messages = await session.getForkMessages();
           send({ type: "forkOptions", messages });
