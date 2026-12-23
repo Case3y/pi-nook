@@ -318,6 +318,7 @@ export class Session {
         name: String(command.name ?? ""),
         description: typeof command.description === "string" ? command.description : undefined,
         source: typeof command.source === "string" ? command.source : undefined,
+        argumentHint: typeof command.argumentHint === "string" ? command.argumentHint : undefined,
       })).filter((command: UiCommand) => command.name.length > 0);
     }
     if (levels.status === "fulfilled" && Array.isArray(levels.value?.levels)) {
@@ -655,12 +656,16 @@ export class Session {
     this.scheduleEmit(true);
   }
 
-  async compact(): Promise<void> {
+  async compact(customInstructions?: string): Promise<void> {
     const client = this.requireClient();
     this.compacting = true;
     this.scheduleEmit(true);
     try {
-      await client.request({ type: "compact" }, 600_000);
+      const command: Record<string, unknown> & { type: string } = { type: "compact" };
+      if (customInstructions && customInstructions.trim().length > 0) {
+        command.customInstructions = customInstructions.trim();
+      }
+      await client.request(command, 600_000);
     } finally {
       this.compacting = false;
       this.scheduleEmit(true);
@@ -733,9 +738,13 @@ export class Session {
     this.scheduleEmit(true);
   }
 
-  async exportHtml(): Promise<string> {
+  async exportHtml(outputPath?: string): Promise<string> {
     const client = this.requireClient();
-    const data = await client.request<any>({ type: "export_html" }, 120_000);
+    const command: Record<string, unknown> & { type: string } = { type: "export_html" };
+    if (outputPath && outputPath.trim().length > 0) {
+      command.outputPath = outputPath.trim();
+    }
+    const data = await client.request<any>(command, 120_000);
     const output = typeof data?.path === "string" ? data.path : "";
     if (!output) throw new Error("Pi did not return an export path");
     return path.isAbsolute(output) ? output : path.resolve(this.cwd, output);

@@ -21,8 +21,42 @@ import { Chevron } from "./Chevron";
 
 const BUILTIN_COMMANDS: UiCommand[] = [
   { name: "new", description: "Start a new session", source: "builtin" },
-  { name: "compact", description: "Compact the conversation context", source: "builtin" },
+  { name: "model", description: "Select a model or set provider/model", source: "builtin", argumentHint: "[provider/model]" },
+  { name: "thinking", description: "Set the thinking level", source: "builtin", argumentHint: "[level]" },
+  { name: "compact", description: "Compact the conversation context", source: "builtin", argumentHint: "[instructions]" },
+  { name: "name", description: "Set the session display name", source: "builtin", argumentHint: "[name]" },
+  { name: "fork", description: "Fork from an earlier user message", source: "builtin" },
+  { name: "clone", description: "Clone the current session", source: "builtin" },
+  { name: "export", description: "Export the session as HTML", source: "builtin", argumentHint: "[path]" },
+  { name: "tree", description: "Show the session tree (read-only)", source: "builtin" },
+  { name: "session", description: "Show current session information", source: "builtin" },
+  { name: "copy", description: "Copy the last assistant message", source: "builtin" },
+  { name: "login", description: "Log in to a provider in the terminal", source: "builtin", argumentHint: "[provider]" },
+  { name: "logout", description: "Log out of a provider in the terminal", source: "builtin", argumentHint: "[provider]" },
+  { name: "trust", description: "Trust this workspace for Pi project resources", source: "builtin" },
+  { name: "reload", description: "Restart Pi and reload commands and models", source: "builtin" },
+  { name: "help", description: "Show keyboard shortcuts and commands", source: "builtin" },
+  { name: "hotkeys", description: "Show keyboard shortcuts", source: "builtin" },
 ];
+
+const COMMAND_ALIASES: Record<string, string> = { rename: "name" };
+const KNOWN_TUI_COMMANDS = ["settings", "resume", "import", "scoped-models", "llama", "mcp", "share", "bug", "changelog", "quit"];
+
+function sourceLabel(source: string | undefined): string {
+  switch (source) {
+    case "builtin":
+    case "client":
+      return "builtin";
+    case "extension":
+      return "extension";
+    case "prompt":
+      return "prompt";
+    case "skill":
+      return "skill";
+    default:
+      return source ?? "";
+  }
+}
 
 interface Attachment {
   id: string;
@@ -329,6 +363,10 @@ function SessionTreeModal({ tree, leafId, onClose }: { tree: SessionTreeRow[]; l
 type ModalState =
   | { kind: "fork"; messages: ForkMessageOption[] }
   | { kind: "rename"; initial: string }
+  | { kind: "model" }
+  | { kind: "thinking" }
+  | { kind: "sessionInfo" }
+  | { kind: "help" }
   | undefined;
 
 function ModalShell({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
@@ -405,6 +443,144 @@ function RenameModal({ initial, onClose }: { initial: string; onClose: () => voi
           <button className="button" onClick={submit}>
             Save
           </button>
+        </div>
+      </div>
+    </ModalShell>
+  );
+}
+
+/* ------------------------------- command modals -------------------------- */
+
+interface ChoiceOption {
+  key: string;
+  label: string;
+  hint?: string;
+  active?: boolean;
+}
+
+function ChoiceModal({
+  title,
+  hint,
+  options,
+  onSelect,
+  onClose,
+}: {
+  title: string;
+  hint?: string;
+  options: ChoiceOption[];
+  onSelect: (key: string) => void;
+  onClose: () => void;
+}) {
+  return (
+    <ModalShell title={title} onClose={onClose}>
+      {hint ? <div className="modal-hint">{hint}</div> : null}
+      <div className="dialog-options">
+        {options.length === 0 ? <div className="modal-hint">No options</div> : null}
+        {options.map((option) => (
+          <button
+            key={option.key}
+            className={`dialog-option ${option.active ? "choice-active" : ""}`}
+            onClick={() => onSelect(option.key)}
+          >
+            <span className="choice-main">
+              <span className="choice-label">{option.label}</span>
+              {option.hint ? <span className="choice-hint">{option.hint}</span> : null}
+            </span>
+            {option.active ? <span className="dropdown-item-check">✓</span> : null}
+          </button>
+        ))}
+      </div>
+      <div className="modal-actions dialog-actions">
+        <button className="button button-secondary" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
+function SessionInfoModal({ state, onClose }: { state: SessionState | undefined; onClose: () => void }) {
+  if (!state) {
+    return (
+      <ModalShell title="Session information" onClose={onClose}>
+        <div className="modal-body">
+          <div className="modal-hint">No active session.</div>
+        </div>
+      </ModalShell>
+    );
+  }
+  const stats = state.stats;
+  const rows: { label: string; value: string }[] = [
+    { label: "Title", value: state.sessionName || state.title || "(unnamed)" },
+    { label: "Session ID", value: state.sessionId || "(not saved)" },
+    { label: "Session file", value: state.sessionFile || "(not saved)" },
+    { label: "Working directory", value: state.cwd },
+    { label: "Model", value: state.model ? `${state.model.provider}/${state.model.id}` : "(none)" },
+    { label: "Thinking", value: state.thinkingLevel || "(default)" },
+    { label: "Messages", value: String(state.messages.length) },
+  ];
+  if (stats) {
+    rows.push({
+      label: "Tokens",
+      value: `↑${stats.tokens.input} ↓${stats.tokens.output} cache read ${stats.tokens.cacheRead} cache write ${stats.tokens.cacheWrite} (total ${stats.tokens.total})`,
+    });
+    rows.push({
+      label: "Context",
+      value:
+        stats.contextTokens != null && stats.contextWindow
+          ? `${stats.contextTokens} / ${stats.contextWindow}${
+              stats.contextPercent != null ? ` (${stats.contextPercent.toFixed(1)}%)` : ""
+            }`
+          : "unknown",
+    });
+    if (stats.cost !== undefined) rows.push({ label: "Cost", value: `$${stats.cost.toFixed(4)}` });
+  }
+  return (
+    <ModalShell title="Session information" onClose={onClose}>
+      <div className="info-grid">
+        {rows.map((row) => (
+          <div key={row.label} className="info-row">
+            <span className="info-label">{row.label}</span>
+            <span className="info-value">{row.value}</span>
+          </div>
+        ))}
+      </div>
+    </ModalShell>
+  );
+}
+
+function HelpModal({ onClose }: { onClose: () => void }) {
+  const shortcuts: { key: string; action: string }[] = [
+    { key: "Enter / Shift+Enter", action: "Send / newline" },
+    { key: "Esc", action: "Abort the running reply or cancel a dialog" },
+    { key: "Ctrl/Cmd+K", action: "Focus the composer" },
+    { key: "Ctrl+Alt+N / Cmd+Alt+N", action: "New session (when focus is in a Pi view)" },
+    { key: "↑ / ↓", action: "Browse previously sent messages" },
+    { key: "Tab / Enter", action: "Accept slash or @ path completion" },
+  ];
+  return (
+    <ModalShell title="Pi Nook help" onClose={onClose}>
+      <div className="help-body">
+        <div className="modal-hint">Keyboard shortcuts</div>
+        <div className="help-list">
+          {shortcuts.map((item) => (
+            <div key={item.key} className="help-row">
+              <span className="help-key">{item.key}</span>
+              <span className="help-desc">{item.action}</span>
+            </div>
+          ))}
+        </div>
+        <div className="modal-hint">Slash commands</div>
+        <div className="help-list">
+          {BUILTIN_COMMANDS.map((command) => (
+            <div key={command.name} className="help-row">
+              <span className="help-key">
+                /{command.name}
+                {command.argumentHint ? <span className="help-args"> {command.argumentHint}</span> : null}
+              </span>
+              <span className="help-desc">{command.description}</span>
+            </div>
+          ))}
         </div>
       </div>
     </ModalShell>
@@ -874,21 +1050,143 @@ export function App() {
     });
   };
 
+  const copyLastAssistant = () => {
+    const last = [...(state?.messages ?? [])]
+      .reverse()
+      .find((message) => message.role === "assistant" && message.content.some((block) => block.type === "text" && block.text.trim().length > 0));
+    const text = last
+      ? last.content
+          .filter((block) => block.type === "text")
+          .map((block) => (block.type === "text" ? block.text : ""))
+          .join("\n")
+          .trim()
+      : "";
+    if (!text) {
+      showToast("warning", "No assistant text to copy.");
+      return;
+    }
+    if (!navigator.clipboard) {
+      showToast("error", "Clipboard is not available.");
+      return;
+    }
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => showToast("info", "Copied the last assistant message."))
+      .catch(() => showToast("error", "Failed to copy."));
+  };
+
+  const executeClientCommand = (rawName: string, args: string): boolean => {
+    const lowerName = rawName.toLowerCase();
+    const name = COMMAND_ALIASES[lowerName] ?? lowerName;
+    switch (name) {
+      case "new":
+        post({ type: "newSession" } satisfies ChatToHostMessage);
+        return true;
+      case "model": {
+        if (!args) {
+          setModal({ kind: "model" });
+          return true;
+        }
+        const models = state?.models ?? [];
+        const target = models.find(
+          (model) =>
+            `${model.provider}/${model.id}` === args ||
+            model.id === args ||
+            (model.name ?? "").toLowerCase() === args.toLowerCase(),
+        );
+        if (!target) {
+          showToast("error", `Unknown model: ${args}`);
+          return true;
+        }
+        post({ type: "setModel", provider: target.provider, id: target.id } satisfies ChatToHostMessage);
+        return true;
+      }
+      case "thinking": {
+        if (!args) {
+          setModal({ kind: "thinking" });
+          return true;
+        }
+        const level = args.toLowerCase();
+        if (!(state?.thinkingLevels ?? []).includes(level)) {
+          showToast("error", `Unknown thinking level: ${args}`);
+          return true;
+        }
+        post({ type: "setThinkingLevel", level } satisfies ChatToHostMessage);
+        return true;
+      }
+      case "compact":
+        post({ type: "compact", instructions: args || undefined } satisfies ChatToHostMessage);
+        return true;
+      case "name":
+        if (args) post({ type: "rename", name: args } satisfies ChatToHostMessage);
+        else setModal({ kind: "rename", initial: state?.sessionName ?? "" });
+        return true;
+      case "fork":
+        post({ type: "requestForkOptions" } satisfies ChatToHostMessage);
+        return true;
+      case "clone":
+        post({ type: "clone" } satisfies ChatToHostMessage);
+        return true;
+      case "export":
+        post({ type: "exportHtml", path: args || undefined } satisfies ChatToHostMessage);
+        return true;
+      case "tree":
+        post({ type: "requestTree" } satisfies ChatToHostMessage);
+        return true;
+      case "session":
+        setModal({ kind: "sessionInfo" });
+        return true;
+      case "copy":
+        copyLastAssistant();
+        return true;
+      case "login":
+        post({ type: "login", provider: args || undefined } satisfies ChatToHostMessage);
+        return true;
+      case "logout":
+        post({ type: "logout", provider: args || undefined } satisfies ChatToHostMessage);
+        return true;
+      case "trust":
+        post({ type: "trustWorkspace" } satisfies ChatToHostMessage);
+        return true;
+      case "reload":
+        post({ type: "reload" } satisfies ChatToHostMessage);
+        showToast("info", "Reloading Pi…");
+        return true;
+      case "help":
+      case "hotkeys":
+        setModal({ kind: "help" });
+        return true;
+      default:
+        return false;
+    }
+  };
+
   const submit = () => {
     const text = input.trim();
     if (!text && attachments.length === 0) return;
-    if (text === "/new") {
-      post({ type: "newSession" } satisfies ChatToHostMessage);
-      setInput("");
-      setHistoryPos(null);
-      return;
+
+    if (text.startsWith("/")) {
+      const match = text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
+      if (match) {
+        const rawName = match[1];
+        const args = (match[2] ?? "").trim();
+        const lowerName = rawName.toLowerCase();
+        const clientName = COMMAND_ALIASES[lowerName] ?? lowerName;
+        if (BUILTIN_COMMANDS.some((command) => command.name === clientName)) {
+          if (executeClientCommand(rawName, args)) {
+            setInput("");
+            setHistoryPos(null);
+            return;
+          }
+        }
+        const piCommand = (state?.commands ?? []).some((command) => command.name === rawName);
+        if (!piCommand && KNOWN_TUI_COMMANDS.includes(lowerName)) {
+          showToast("warning", `/${rawName} is only available in the Pi terminal UI. Use Open in Terminal.`);
+          return;
+        }
+      }
     }
-    if (text === "/compact") {
-      post({ type: "compact" } satisfies ChatToHostMessage);
-      setInput("");
-      setHistoryPos(null);
-      return;
-    }
+
     const outgoingText = text || "Please look at the attached image(s).";
     setInputHistory((previous) => (previous.length > 0 && previous[previous.length - 1] === outgoingText ? previous : [...previous, outgoingText]));
     setHistoryPos(null);
@@ -1341,7 +1639,11 @@ export function App() {
                 onClick={() => selectCommand(command)}
               >
                 <span className="slash-name">/{command.name}</span>
+                {command.argumentHint ? <span className="slash-args">{command.argumentHint}</span> : null}
                 {command.description ? <span className="slash-desc">{command.description}</span> : null}
+                {command.source ? (
+                  <span className={`slash-source slash-source-${command.source}`}>{sourceLabel(command.source)}</span>
+                ) : null}
               </button>
             ))}
           </div>
@@ -1481,6 +1783,44 @@ export function App() {
 
       {modal?.kind === "fork" ? <ForkModal messages={modal.messages} onClose={() => setModal(undefined)} /> : null}
       {modal?.kind === "rename" ? <RenameModal initial={modal.initial} onClose={() => setModal(undefined)} /> : null}
+      {modal?.kind === "model" ? (
+        <ChoiceModal
+          title="Select model"
+          hint="Choose the model for this session"
+          options={(state?.models ?? []).map((model) => ({
+            key: `${model.provider}/${model.id}`,
+            label: model.name ?? model.id,
+            hint: `${model.provider}/${model.id}`,
+            active: state?.model?.provider === model.provider && state?.model?.id === model.id,
+          }))}
+          onSelect={(value) => {
+            const slash = value.indexOf("/");
+            if (slash > 0) {
+              post({ type: "setModel", provider: value.slice(0, slash), id: value.slice(slash + 1) } satisfies ChatToHostMessage);
+            }
+            setModal(undefined);
+          }}
+          onClose={() => setModal(undefined)}
+        />
+      ) : null}
+      {modal?.kind === "thinking" ? (
+        <ChoiceModal
+          title="Select thinking level"
+          hint="Choose the thinking level for this session"
+          options={(state?.thinkingLevels ?? []).map((level) => ({
+            key: level,
+            label: level,
+            active: state?.thinkingLevel === level,
+          }))}
+          onSelect={(level) => {
+            post({ type: "setThinkingLevel", level } satisfies ChatToHostMessage);
+            setModal(undefined);
+          }}
+          onClose={() => setModal(undefined)}
+        />
+      ) : null}
+      {modal?.kind === "sessionInfo" ? <SessionInfoModal state={state} onClose={() => setModal(undefined)} /> : null}
+      {modal?.kind === "help" ? <HelpModal onClose={() => setModal(undefined)} /> : null}
       {treeModal ? <SessionTreeModal tree={treeModal.tree} leafId={treeModal.leafId} onClose={() => setTreeModal(undefined)} /> : null}
       {activeDialog ? (
         <ExtensionDialog

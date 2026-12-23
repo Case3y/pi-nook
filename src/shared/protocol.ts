@@ -118,6 +118,7 @@ export interface UiCommand {
   name: string;
   description?: string;
   source?: string;
+  argumentHint?: string;
 }
 
 export interface UiWidgets {
@@ -256,18 +257,20 @@ export type ChatToHostMessage =
   | { type: "abort" }
   | { type: "clearQueue" }
   | { type: "newSession" }
-  | { type: "compact" }
+  | { type: "compact"; instructions?: string }
   | { type: "setModel"; provider: string; id: string }
   | { type: "setThinkingLevel"; level: string }
   | { type: "requestForkOptions" }
   | { type: "fork"; entryId: string }
   | { type: "clone" }
   | { type: "rename"; name: string }
-  | { type: "exportHtml" }
+  | { type: "exportHtml"; path?: string }
   | { type: "requestTree" }
   | { type: "trustWorkspace" }
   | { type: "openDiff"; toolCallId: string }
   | { type: "login"; provider?: string }
+  | { type: "logout"; provider?: string }
+  | { type: "reload" }
   | { type: "showLogs" }
   | { type: "dialogResponse"; id: string; value?: string; confirmed?: boolean; cancelled?: boolean }
   | { type: "completeFiles"; requestId: number; query: string; start: number }

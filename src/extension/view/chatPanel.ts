@@ -3,7 +3,7 @@ import type { Logger } from "../logger";
 import { findFileCompletions } from "../pi/fileCompletions";
 import type { Session } from "../pi/session";
 import type { SessionManager } from "../sessions/sessionManager";
-import { openLoginTerminal, openPiTerminal } from "../terminal";
+import { openLoginTerminal, openLogoutTerminal, openPiTerminal } from "../terminal";
 import { openToolDiff, type DiffContentProvider } from "../ui/diff";
 import type { UiRouter } from "../ui/uiRouter";
 import type { ChatToHostMessage, HostToChatMessage } from "../../shared/protocol";
@@ -51,7 +51,7 @@ export class ChatPanelManager implements vscode.Disposable {
         localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, "dist", "webview")],
       },
     );
-    panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, "media", "pi.svg");
+    panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, "media", "logo", "pi-nook-solid-blue-32.png");
     panel.webview.html = buildWebviewHtml(panel.webview, this.context.extensionUri, "chat", "Pi Nook");
 
     const record: PanelRecord = { panel, lastTitle: summary.title || "Pi Nook", ready: false };
@@ -128,6 +128,23 @@ export class ChatPanelManager implements vscode.Disposable {
     this.changeEmitter.dispose();
   }
 
+  private async resolveProvider(
+    session: Session,
+    requested?: string,
+    title = "Pi Nook: Log in to a provider",
+    placeHolder = "Choose the provider to log in to",
+  ): Promise<string | undefined> {
+    if (requested && requested.trim().length > 0) return requested.trim();
+    const state = session.getState();
+    if (state.model?.provider) return state.model.provider;
+    const providers = [...new Set(state.models.map((model) => model.provider))];
+    if (providers.length === 1) return providers[0];
+    if (providers.length > 1) {
+      return vscode.window.showQuickPick(providers, { title, placeHolder });
+    }
+    return undefined;
+  }
+
   private async handleMessage(
     session: Session,
     record: PanelRecord,
@@ -164,7 +181,7 @@ export class ChatPanelManager implements vscode.Disposable {
           await session.newSession();
           break;
         case "compact":
-          await session.compact();
+          await session.compact(message.instructions);
           break;
         case "setModel":
           await session.setModel(message.provider, message.id);
@@ -191,7 +208,7 @@ export class ChatPanelManager implements vscode.Disposable {
           await session.rename(message.name);
           break;
         case "exportHtml": {
-          const output = await session.exportHtml();
+          const output = await session.exportHtml(message.path);
           const choice = await vscode.window.showInformationMessage(`Session exported to ${output}`, "Open");
           if (choice === "Open") await vscode.env.openExternal(vscode.Uri.file(output));
           break;
@@ -225,22 +242,28 @@ export class ChatPanelManager implements vscode.Disposable {
           break;
         }
         case "login": {
-          let provider = message.provider ?? session.getState().model?.provider;
-          if (!provider) {
-            const providers = [...new Set(session.getState().models.map((model) => model.provider))];
-            if (providers.length === 1) {
-              provider = providers[0];
-            } else if (providers.length > 1) {
-              provider = await vscode.window.showQuickPick(providers, {
-                title: "Pi Nook: Log in to a provider",
-                placeHolder: "Choose the provider to log in to",
-              });
-              if (!provider) break;
-            }
+          const provider = await this.resolveProvider(session, message.provider);
+          if (!provider && message.provider === undefined) {
+            const state = session.getState();
+            const providers = [...new Set(state.models.map((model) => model.provider))];
+            if (!state.model?.provider && providers.length > 1) break;
           }
           openLoginTerminal(provider);
           break;
         }
+        case "logout": {
+          const provider = await this.resolveProvider(session, message.provider, "Pi Nook: Log out of a provider", "Choose the provider to log out of");
+          if (!provider && message.provider === undefined) {
+            const state = session.getState();
+            const providers = [...new Set(state.models.map((model) => model.provider))];
+            if (!state.model?.provider && providers.length > 1) break;
+          }
+          openLogoutTerminal(provider);
+          break;
+        }
+        case "reload":
+          await this.manager.restartSession(session.key);
+          break;
         case "showLogs":
           this.logger.show();
           break;

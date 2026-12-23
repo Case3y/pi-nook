@@ -48,3 +48,14 @@ export function openLoginTerminal(provider?: string): void {
     "Log in to Pi in the terminal, then click Retry (or reopen the session) in the Pi panel.",
   );
 }
+
+/** Start `pi auth logout` in an integrated terminal (runs on the remote in remote windows). */
+export function openLogoutTerminal(provider?: string): void {
+  const terminal = vscode.window.createTerminal({ name: "Pi Logout" });
+  terminal.show();
+  if (provider && provider.trim().length > 0) {
+    terminal.sendText(`pi auth logout ${quoteShellArg(provider.trim())}`, true);
+  } else {
+    terminal.sendText("pi auth logout", false);
+  }
+}

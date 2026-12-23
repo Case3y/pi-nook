@@ -11,3 +11,4 @@ PLAN.md
 **/*.ts
 scripts/**
 dist/*.cjs
+media/logs/**
